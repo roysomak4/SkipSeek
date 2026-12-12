@@ -1,0 +1,26 @@
+[
+  {
+    "mode" : "met",
+    "seq" : "chr7",
+    "left_bp" : 116771654,
+    "right_bp" : 116774881,
+    "left_cutoff" : 116771498,
+    "right_cutoff" : 116798337
+  },
+  {
+    "mode" : "egfr",
+    "seq" : "chr7",
+    "left_bp" : 55142286,
+    "right_bp" : 55154152,
+    "left_cutoff" : 55019017,
+    "right_cutoff" : 55155946
+  },
+  {
+    "mode" : "ctnnb1",
+    "seq" : "chr3",
+    "left_bp" : 41224081,
+    "right_bp" : 41224954,
+    "left_cutoff" : 41224021,
+    "right_cutoff" : 41240445
+  }
+]

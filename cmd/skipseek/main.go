@@ -1,0 +1,177 @@
+// Command skipseek detects exon-skipping events from targeted hybrid-capture
+// RNA-seq BAMs against a BED file of candidate breakpoint regions.
+package main
+
+import (
+	"fmt"
+	"os"
+	"sync"
+
+	"github.com/roysomak4/SkipSeek/internal/bamscan"
+	"github.com/roysomak4/SkipSeek/internal/bedio"
+	"github.com/roysomak4/SkipSeek/internal/config"
+	"github.com/roysomak4/SkipSeek/internal/detect"
+	"github.com/roysomak4/SkipSeek/internal/genome"
+	"github.com/roysomak4/SkipSeek/internal/logx"
+	"github.com/roysomak4/SkipSeek/internal/report"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		logx.Error("%v", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	cfg, err := config.Parse(args)
+	if err != nil {
+		return err
+	}
+
+	if err := checkGenomeBuild(cfg); err != nil {
+		return err
+	}
+
+	regions, err := loadRegions(cfg)
+	if err != nil {
+		return err
+	}
+	if len(regions) == 0 {
+		return fmt.Errorf("no regions found in %s", regionsSource(cfg))
+	}
+	config.ResolveThresholds(regions, cfg.Threshold)
+
+	results, err := scanRegions(cfg, regions)
+	if err != nil {
+		return err
+	}
+
+	aggregated := report.Aggregate(results)
+
+	if err := report.WriteTSV(cfg.OutPrefix+".tsv", string(cfg.GenomeBuild), aggregated); err != nil {
+		return err
+	}
+	if err := report.WriteJSON(cfg.OutPrefix+".json", string(cfg.GenomeBuild), aggregated); err != nil {
+		return err
+	}
+
+	logx.Info("wrote %s.tsv and %s.json", cfg.OutPrefix, cfg.OutPrefix)
+	return nil
+}
+
+// loadRegions returns the run's candidate regions: cfg.BedPath if given,
+// otherwise the app's built-in baseline regions for cfg.GenomeBuild.
+// config.Parse already guarantees one of those two sources is available.
+func loadRegions(cfg config.Config) ([]bedio.Region, error) {
+	if cfg.BedPath != "" {
+		return bedio.Parse(cfg.BedPath)
+	}
+	return bedio.Baseline(cfg.GenomeBuild)
+}
+
+// regionsSource describes where loadRegions pulled regions from, for error
+// messages.
+func regionsSource(cfg config.Config) string {
+	if cfg.BedPath != "" {
+		return cfg.BedPath
+	}
+	return fmt.Sprintf("the built-in %s baseline", cfg.GenomeBuild)
+}
+
+// checkGenomeBuild compares the BAM header's chromosome dictionary against
+// cfg.GenomeBuild and, by default, fails the run if it finds a mismatch: a
+// wrong genome build silently shifts every coordinate, and can produce
+// false positive or false negative calls without any other visible sign
+// something's off, so this is a hard stop rather than a warning a user
+// might not notice. -ignore-genome-build-mismatch downgrades it to a
+// stderr warning instead.
+//
+// If the BAM's header can't even be read, this returns nil rather than
+// erroring - that failure will surface again, fatally and with more
+// context, when scanRegions opens its indexed Scanners below.
+func checkGenomeBuild(cfg config.Config) error {
+	refLengths, err := bamscan.HeaderRefLengths(cfg.BamPath)
+	if err != nil {
+		return nil
+	}
+
+	mismatches := genome.CheckHeader(cfg.GenomeBuild, refLengths)
+	if len(mismatches) == 0 {
+		return nil
+	}
+
+	for _, m := range mismatches {
+		logx.Warn("%s", m)
+	}
+	if cfg.IgnoreGenomeBuildMismatch {
+		return nil
+	}
+	return fmt.Errorf("genome build mismatch: %s does not appear to be aligned against %s (see warnings above); pass -ignore-genome-build-mismatch to run anyway",
+		cfg.BamPath, cfg.GenomeBuild)
+}
+
+// scanRegions queries and tallies every region using up to cfg.Threads
+// concurrent workers. Each worker opens its own bamscan.Scanner (its own
+// file handle) rather than sharing one, since region count is small but
+// each region's indexed query is independent.
+func scanRegions(cfg config.Config, regions []bedio.Region) ([]detect.RegionResult, error) {
+	results := make([]detect.RegionResult, len(regions))
+
+	jobs := make(chan int, len(regions))
+	for i := range regions {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := cfg.Threads
+	if workers > len(regions) {
+		workers = len(regions)
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	recordErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		mu.Unlock()
+	}
+
+	opts := detect.Options{
+		MinNGapFraction:    cfg.MinNGapFraction,
+		SplitReadTolerance: cfg.SplitReadTolerance,
+	}
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			scanner, err := bamscan.Open(cfg.BamPath, cfg.MapQCutoff, cfg.Padding)
+			if err != nil {
+				recordErr(err)
+				return
+			}
+			defer scanner.Close()
+
+			for i := range jobs {
+				region := regions[i]
+				records, err := scanner.Query(region)
+				if err != nil {
+					recordErr(fmt.Errorf("region %s: %w", region.Biomarker, err))
+					continue
+				}
+				results[i] = detect.Tally(region, records, opts)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return results, nil
+}
