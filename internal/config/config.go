@@ -44,7 +44,7 @@ func Parse(args []string) (Config, error) {
 	cfg := Config{}
 	fs.StringVar(&cfg.BamPath, "bam", "", "path to sorted+indexed input BAM (required)")
 	fs.StringVar(&cfg.BedPath, "bed", "", "path to BED file of exon-skip junctions; if omitted, falls back to the app's built-in baseline regions for -genome-build, if one exists")
-	fs.StringVar(&cfg.OutPrefix, "out", "skipseek", "output path prefix; writes <prefix>.tsv and <prefix>.json")
+	fs.StringVar(&cfg.OutPrefix, "out", "skipseek", "output path prefix; writes <prefix>.tsv, <prefix>.junctions.tsv and <prefix>.json")
 	fs.IntVar(&cfg.MapQCutoff, "mapq", 1, "minimum MAPQ to keep a read")
 	fs.IntVar(&cfg.Threshold, "threshold", bedio.DefaultThreshold, "default minimum dedup read support to call a region detected; overridden per-region by the BED's call_read_threshold column when present")
 	fs.IntVar(&cfg.Padding, "padding", 150, "bp to widen the indexed BAM query window beyond each junction, to catch soft-clipped/split reads whose primary alignment lies just outside it")

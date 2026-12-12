@@ -56,8 +56,11 @@ func run(args []string) error {
 	if err := report.WriteJSON(cfg.OutPrefix+".json", string(cfg.GenomeBuild), aggregated); err != nil {
 		return err
 	}
+	if err := report.WriteJunctionsTSV(cfg.OutPrefix+".junctions.tsv", string(cfg.GenomeBuild), aggregated); err != nil {
+		return err
+	}
 
-	logx.Info("wrote %s.tsv and %s.json", cfg.OutPrefix, cfg.OutPrefix)
+	logx.Info("wrote %s.tsv, %s.junctions.tsv and %s.json", cfg.OutPrefix, cfg.OutPrefix, cfg.OutPrefix)
 	return nil
 }
 

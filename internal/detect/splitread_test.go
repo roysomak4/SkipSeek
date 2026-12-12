@@ -120,3 +120,21 @@ func TestTallyUsesSplitReadFallback(t *testing.T) {
 		t.Errorf("Detected = false, want true")
 	}
 }
+
+func TestSplitReadJunction(t *testing.T) {
+	// SA segment starts 3bp past the canonical acceptor: the reported
+	// junction is the observed one, not the canonical one.
+	region := bedio.Region{Chrom: "chr7", Start: 100, End: 200}
+	r := recWithSA(t, "split1", 50, []sam.CigarOp{
+		sam.NewCigarOp(sam.CigarMatch, 50),
+		sam.NewCigarOp(sam.CigarSoftClipped, 50),
+	}, "chr7,204,+,50M,60,0;")
+
+	j, ok := splitReadJunction(r, region, 5)
+	if !ok {
+		t.Fatal("splitReadJunction() matched = false, want true")
+	}
+	if want := (Junction{Chrom: "chr7", Donor: 100, Acceptor: 204}); j != want {
+		t.Errorf("junction = %+v, want %+v", j, want)
+	}
+}

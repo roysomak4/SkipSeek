@@ -177,3 +177,50 @@ func TestTallyDedupCounting(t *testing.T) {
 		}
 	})
 }
+
+func TestTallyJunctions(t *testing.T) {
+	// Canonical junction intron [100, 200): donor 100, acceptor 201 (1-based).
+	region := bedio.Region{Chrom: "chr3", Start: 100, End: 200, Threshold: 1}
+	opts := Options{JunctionTolerance: 5}
+
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
+
+	records := []*sam.Record{
+		rec("canon1", 90, 0, m(10), n(100), m(10)),
+		rec("canon1", 95, 0, m(5), n(100), m(20)), // mate, same junction: one fragment
+		rec("canon2", 90, sam.Duplicate, m(10), n(100), m(10)),
+		rec("canon3", 90, 0, m(10), n(100), m(10)),
+		rec("variant", 92, 0, m(10), n(101), m(10)), // intron [102, 203)
+	}
+	got := Tally(region, records, opts)
+
+	want := []JunctionCount{
+		{Junction: Junction{Chrom: "chr3", Donor: 100, Acceptor: 201}, Canonical: true, NonDedupReads: 3, DedupReads: 2},
+		{Junction: Junction{Chrom: "chr3", Donor: 102, Acceptor: 204}, Canonical: false, NonDedupReads: 1, DedupReads: 1},
+	}
+	if len(got.Junctions) != len(want) {
+		t.Fatalf("Junctions = %+v, want %+v", got.Junctions, want)
+	}
+	for i := range want {
+		if got.Junctions[i] != want[i] {
+			t.Errorf("Junctions[%d] = %+v, want %+v", i, got.Junctions[i], want[i])
+		}
+	}
+
+	sumNon, sumDedup := 0, 0
+	for _, jc := range got.Junctions {
+		sumNon += jc.NonDedupReads
+		sumDedup += jc.DedupReads
+	}
+	if sumNon != got.NonDedupReads || sumDedup != got.DedupReads {
+		t.Errorf("junction counts %d/%d don't sum to totals %d/%d", sumNon, sumDedup, got.NonDedupReads, got.DedupReads)
+	}
+}
+
+func TestTallyNoMatchesHasEmptyJunctions(t *testing.T) {
+	got := Tally(bedio.Region{Start: 100, End: 200}, nil, Options{})
+	if got.Junctions == nil || len(got.Junctions) != 0 {
+		t.Errorf("Junctions = %#v, want empty non-nil slice", got.Junctions)
+	}
+}

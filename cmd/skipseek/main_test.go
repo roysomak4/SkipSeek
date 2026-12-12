@@ -386,6 +386,20 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 	if !strings.Contains(jsonStr, `"dedup_reads": 6`) {
 		t.Errorf("expected MET_ex14 to have 6 dedup reads from the baseline junction, got:\n%s", jsonStr)
 	}
+
+	// The junction breakdown reports the canonical MET exon 13 -> exon 15
+	// junction in 1-based coordinates.
+	junctions, err := os.ReadFile(outPrefix + ".junctions.tsv")
+	if err != nil {
+		t.Fatalf("reading junctions tsv: %v", err)
+	}
+	var rows []string
+	for _, line := range strings.Split(strings.TrimSpace(string(junctions)), "\n")[2:] {
+		rows = append(rows, strings.Join(strings.Fields(line), ","))
+	}
+	if len(rows) != 1 || rows[0] != "MET_ex14,MET,chr7,116771654,116774881,Y,6,6" {
+		t.Errorf("junction rows = %v, want the single canonical MET junction", rows)
+	}
 }
 
 func TestRunGenomeBuildMismatchIsFatal(t *testing.T) {

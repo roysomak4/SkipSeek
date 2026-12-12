@@ -58,7 +58,7 @@ Or build a single platform, e.g. `make build-linux-arm64`. Run `make help` for t
 skipseek -bam sample.bam -out sample_report
 ```
 
-By default this uses the app's built-in **GRCh38** baseline regions (MET, EGFR, CTNNB1) and writes `sample_report.tsv` + `sample_report.json`. Supply your own BED to override the baseline entirely, or target GRCh37 (requires `-bed`, since no GRCh37 baseline is built in yet):
+By default this uses the app's built-in **GRCh38** baseline regions (MET, EGFR, CTNNB1) and writes `sample_report.tsv`, `sample_report.junctions.tsv` and `sample_report.json`. Supply your own BED to override the baseline entirely, or target GRCh37 (requires `-bed`, since no GRCh37 baseline is built in yet):
 
 ```sh
 # Custom regions
@@ -76,7 +76,7 @@ SkipSeek checks the BAM header's chromosome lengths against the selected `-genom
 |---|---|---|
 | `-bam` | *(required)* | Path to the sorted + indexed input BAM. |
 | `-bed` | *(built-in baseline, if one exists for `-genome-build`)* | Path to a BED file of exon-skip junctions. See [BED format](#bed-format) below. |
-| `-out` | `skipseek` | Output path prefix; writes `<prefix>.tsv` and `<prefix>.json`. |
+| `-out` | `skipseek` | Output path prefix; writes `<prefix>.tsv`, `<prefix>.junctions.tsv` and `<prefix>.json`. |
 | `-genome-build` | `38` | Reference genome build the BAM is aligned to: `37`/`GRCh37`/`hg19` or `38`/`GRCh38`/`hg38`. |
 | `-ignore-genome-build-mismatch` | `false` | Downgrade a detected genome build mismatch from a fatal error to a warning. |
 | `-mapq` | `1` | Minimum MAPQ to keep a read. |
@@ -121,7 +121,7 @@ Multiple rows may share the same `name` — their read counts are summed into a 
 
 ### Output
 
-**TSV** (`<prefix>.tsv`):
+**TSV** (`<prefix>.tsv`), one row per biomarker:
 
 ```
 #genome_build: GRCh38
@@ -131,7 +131,19 @@ EGFRvIII         EGFR    3                2            N
 CTNNB1_ex3_skip  CTNNB1  0                0            N
 ```
 
-**JSON** (`<prefix>.json`), an object keyed by biomarker name:
+**Junction TSV** (`<prefix>.junctions.tsv`), one row per exact junction observed, strongest first within each biomarker. `donor`/`acceptor` are 1-based: the last retained base before the skipped sequence and the first retained base after it. `canonical` is `Y` for the BED row's canonical junction and `N` for a variant accepted by `-junction-tolerance` or by donor/acceptor windows. Each biomarker's rows sum to its totals in the main TSV; biomarkers without supporting reads have no rows.
+
+```
+#genome_build: GRCh38
+biomarker        gene    chrom  donor      acceptor   canonical  non_dedup_reads  dedup_reads
+MET_ex14         MET     chr7   116771654  116774881  Y          40               36
+MET_ex14         MET     chr7   116771651  116774878  N          2                2
+EGFRvIII         EGFR    chr7   55019365   55155830   Y          3                2
+```
+
+This shows which form of an event a sample carries — for CTNNB1, the classic exon 3 skip versus a larger deletion — and helps spot alignment artefacts.
+
+**JSON** (`<prefix>.json`), an object keyed by biomarker name, with the same junction breakdown:
 
 ```json
 {
@@ -141,11 +153,17 @@ CTNNB1_ex3_skip  CTNNB1  0                0            N
       "gene": "MET",
       "non_dedup_reads": 42,
       "dedup_reads": 38,
-      "detected": true
+      "detected": true,
+      "junctions": [
+        {"chrom": "chr7", "donor": 116771654, "acceptor": 116774881, "canonical": true, "non_dedup_reads": 40, "dedup_reads": 36},
+        {"chrom": "chr7", "donor": 116771651, "acceptor": 116774878, "canonical": false, "non_dedup_reads": 2, "dedup_reads": 2}
+      ]
     }
   }
 }
 ```
+
+A read is attributed to one junction (the first its alignment records matched), so junction counts never double-count a fragment.
 
 ## Development
 

@@ -108,3 +108,87 @@ func TestWriteTSVAndJSON(t *testing.T) {
 		t.Errorf("METex14 entry = %+v", met)
 	}
 }
+
+func TestAggregateMergesJunctions(t *testing.T) {
+	classic := detect.Junction{Chrom: "chr3", Donor: 100, Acceptor: 201}
+	variant := detect.Junction{Chrom: "chr3", Donor: 100, Acceptor: 350}
+	in := []detect.RegionResult{
+		{Biomarker: "CTNNB1ex3", NonDedupReads: 5, DedupReads: 4, Threshold: 1, Junctions: []detect.JunctionCount{
+			{Junction: classic, Canonical: true, NonDedupReads: 4, DedupReads: 3},
+			{Junction: variant, NonDedupReads: 1, DedupReads: 1},
+		}},
+		{Biomarker: "CTNNB1ex3", NonDedupReads: 7, DedupReads: 7, Threshold: 1, Junctions: []detect.JunctionCount{
+			{Junction: variant, Canonical: true, NonDedupReads: 7, DedupReads: 7},
+		}},
+	}
+	out := Aggregate(in)
+	if len(out) != 1 {
+		t.Fatalf("got %d rows, want 1", len(out))
+	}
+	want := []detect.JunctionCount{
+		{Junction: variant, Canonical: true, NonDedupReads: 8, DedupReads: 8},
+		{Junction: classic, Canonical: true, NonDedupReads: 4, DedupReads: 3},
+	}
+	got := out[0].Junctions
+	if len(got) != len(want) {
+		t.Fatalf("Junctions = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("Junctions[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestWriteJunctionReports(t *testing.T) {
+	dir := t.TempDir()
+	results := []detect.RegionResult{
+		{Biomarker: "CTNNB1ex3", Gene: "CTNNB1", NonDedupReads: 12, DedupReads: 10, Detected: true, Junctions: []detect.JunctionCount{
+			{Junction: detect.Junction{Chrom: "chr3", Donor: 41224081, Acceptor: 41224954}, Canonical: true, NonDedupReads: 11, DedupReads: 9},
+			{Junction: detect.Junction{Chrom: "chr3", Donor: 41224081, Acceptor: 41225103}, NonDedupReads: 1, DedupReads: 1},
+		}},
+		{Biomarker: "EGFRvIII", Gene: "EGFR", Junctions: []detect.JunctionCount{}},
+	}
+
+	path := filepath.Join(dir, "out.junctions.tsv")
+	if err := WriteJunctionsTSV(path, "GRCh38", results); err != nil {
+		t.Fatalf("WriteJunctionsTSV() error = %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading junctions tsv: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 4 { // build comment, header, 2 junction rows
+		t.Fatalf("got %d lines, want 4:\n%s", len(lines), raw)
+	}
+	if got := strings.Fields(lines[1]); strings.Join(got, ",") != "biomarker,gene,chrom,donor,acceptor,canonical,non_dedup_reads,dedup_reads" {
+		t.Errorf("header = %v", got)
+	}
+	if got := strings.Join(strings.Fields(lines[2]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41224954,Y,11,9" {
+		t.Errorf("first row = %s", got)
+	}
+	if got := strings.Join(strings.Fields(lines[3]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41225103,N,1,1" {
+		t.Errorf("second row = %s", got)
+	}
+
+	jsonPath := filepath.Join(dir, "out.json")
+	if err := WriteJSON(jsonPath, "GRCh38", results); err != nil {
+		t.Fatalf("WriteJSON() error = %v", err)
+	}
+	jsonBytes, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatalf("reading json: %v", err)
+	}
+	var parsed jsonReport
+	if err := json.Unmarshal(jsonBytes, &parsed); err != nil {
+		t.Fatalf("json.Unmarshal() error = %v", err)
+	}
+	ctnnb1 := parsed.Biomarkers["CTNNB1ex3"]
+	if len(ctnnb1.Junctions) != 2 || ctnnb1.Junctions[0] != (jsonJunction{Chrom: "chr3", Donor: 41224081, Acceptor: 41224954, Canonical: true, NonDedupReads: 11, DedupReads: 9}) {
+		t.Errorf("CTNNB1ex3 junctions = %+v", ctnnb1.Junctions)
+	}
+	if !strings.Contains(string(jsonBytes), `"junctions": []`) {
+		t.Errorf("expected EGFRvIII to carry an empty junctions list, got:\n%s", jsonBytes)
+	}
+}

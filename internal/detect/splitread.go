@@ -31,22 +31,29 @@ type saSegment struct {
 // region's junction windows (see bedio.Region.JunctionWindows). That is the
 // same junction an N op would have recorded, reconstructed from the split.
 func MatchesSplitRead(rec *sam.Record, region bedio.Region, tolerance int) bool {
+	_, ok := splitReadJunction(rec, region, tolerance)
+	return ok
+}
+
+// splitReadJunction is MatchesSplitRead, also returning the reconstructed
+// junction.
+func splitReadJunction(rec *sam.Record, region bedio.Region, tolerance int) (Junction, bool) {
 	if !isSoftClipped(rec) {
-		return false
+		return Junction{}, false
 	}
 
 	aux, ok := rec.Tag(saTagName)
 	if !ok {
-		return false
+		return Junction{}, false
 	}
 	raw, ok := aux.Value().(string)
 	if !ok {
-		return false
+		return Junction{}, false
 	}
 
 	saSegs, err := parseSA(raw)
 	if err != nil || len(saSegs) == 0 {
-		return false
+		return Junction{}, false
 	}
 
 	primary := saSegment{
@@ -67,11 +74,11 @@ func MatchesSplitRead(rec *sam.Record, region bedio.Region, tolerance int) bool 
 	for i, upstream := range segments {
 		for j, downstream := range segments {
 			if i != j && starts.Contains(upstream.end) && ends.Contains(downstream.start) {
-				return true
+				return junctionFromIntron(region.Chrom, upstream.end, downstream.start), true
 			}
 		}
 	}
-	return false
+	return Junction{}, false
 }
 
 func isSoftClipped(rec *sam.Record) bool {
