@@ -238,9 +238,9 @@ func TestRunGenomeBuildFlag(t *testing.T) {
 }
 
 // buildBaselineShapedBAM writes a GRCh38-shaped BAM+BAI with 6 independent
-// junction-spanning reads over the real MET_ex14 baseline breakpoints
-// (chr7:116771498-116798337, from internal/bedio/baseline/grch38.bed), and
-// no reads anywhere near the CTNNB1/EGFR baseline regions.
+// reads carrying the real MET_ex14 baseline skip junction (intron
+// chr7:116771654-116774880, from internal/bedio/baseline/grch38.bed), and
+// no reads anywhere near the CTNNB1/EGFR baseline junctions.
 func buildBaselineShapedBAM(t *testing.T, dir string) string {
 	t.Helper()
 
@@ -259,26 +259,30 @@ func buildBaselineShapedBAM(t *testing.T, dir string) string {
 	header.SortOrder = sam.Coordinate
 
 	const (
-		metStart = 116771498
-		metEnd   = 116798337
-		metPos   = metStart - 20 // 20bp of matched sequence before the breakpoint
-		baseNLen = metEnd - metStart
+		intronStart = 116771654
+		intronEnd   = 116774880
+		metPos      = intronStart - 20 // 20bp of exon 13 before the junction
 	)
 
 	var recs []*sam.Record
+
+	// A plain, non-junction read comes first in MET's 16kb BAI window.
+	// bam.Index.Add records each window's linear-index offset as that of
+	// the window's second record rather than its first, so region queries
+	// against an index built here skip the first record in every window (a
+	// real `samtools index` of the same BAM does not). This sacrificial read
+	// absorbs that, keeping all 6 junction reads visible.
+	anchor, err := sam.NewRecord("anchor", chr7, nil, metPos-100, -1, 0, 60,
+		[]sam.CigarOp{sam.NewCigarOp(sam.CigarMatch, 30)}, make([]byte, 30), make([]byte, 30), nil)
+	if err != nil {
+		t.Fatalf("sam.NewRecord(anchor) error = %v", err)
+	}
+	recs = append(recs, anchor)
+
 	for i := 0; i < 6; i++ {
-		// Stagger each read's N-op length by more than one BAI index tile
-		// (16384bp) so consecutive records don't end in the same tile -
-		// biogo/hts's Index.Add panics on that ("unexpected alignment
-		// length") when a record's span crosses more than one tile and its
-		// end tile exactly matches the previous record's. This is purely a
-		// synthetic-fixture concern: real .bai files come from `samtools
-		// index`, which isn't affected. All 6 reads still satisfy
-		// MatchesNGap (end only ever moves further past region.End).
-		nLen := baseNLen + i*20_000
 		spanOps := []sam.CigarOp{
 			sam.NewCigarOp(sam.CigarMatch, 20),
-			sam.NewCigarOp(sam.CigarSkipped, nLen),
+			sam.NewCigarOp(sam.CigarSkipped, intronEnd-intronStart),
 			sam.NewCigarOp(sam.CigarMatch, 10),
 		}
 
@@ -380,7 +384,7 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 		t.Errorf("baseline output unexpectedly includes AR:\n%s", jsonStr)
 	}
 	if !strings.Contains(jsonStr, `"dedup_reads": 6`) {
-		t.Errorf("expected MET_ex14 to have 6 dedup reads from the baseline breakpoints, got:\n%s", jsonStr)
+		t.Errorf("expected MET_ex14 to have 6 dedup reads from the baseline junction, got:\n%s", jsonStr)
 	}
 }
 

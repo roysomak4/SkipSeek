@@ -2,19 +2,21 @@
 
 A bioinformatics tool to identify exon-skipping events — MET exon 14 skipping, EGFRvIII, CTNNB1 exon 3 skipping (AR exon skipping to come) — from targeted hybrid-capture cancer RNA-seq data.
 
-For each candidate biomarker region, SkipSeek scans an indexed BAM for reads that span the skip junction, using two complementary detection methods:
+For each biomarker, SkipSeek scans an indexed BAM for reads carrying the exon-skip junction, using two complementary detection methods:
 
-- **CIGAR N-gap** (primary) — a single alignment record whose spliced (`N`) CIGAR operation jumps directly from the left breakpoint to the right breakpoint.
-- **Soft-clip + `SA`-tag split-read reconstruction** (fallback) — for junctions the aligner didn't call as a clean spliced read, using the chimeric alignment's `SA` optional tag.
+- **CIGAR N-gap** (primary) — a single spliced (`N`) CIGAR operation that starts at the last retained base before the skipped exon(s) and ends at the first retained base after them. Both ends must land on the junction: reads that merely span the region (through normal splicing, or through a spurious long intron) don't count.
+- **Soft-clip + `SA`-tag split-read reconstruction** (fallback) — for junctions the aligner soft-clipped instead of splicing: one aligned segment (the primary or an `SA` entry, same chromosome and strand) must end at the junction's donor and another must start at its acceptor.
 
-Reads are deduplicated using the standard `0x400` BAM FLAG (set upstream by Picard/samtools `MarkDuplicates`) rather than any custom dedup logic. Output is a TSV and a JSON report, one row/entry per biomarker, with a `Y`/`N` detected call based on a configurable minimum dedup read-support threshold.
+A junction can be a single canonical junction (matched within `-junction-tolerance` bp) or, for events whose breakpoints vary from case to case such as CTNNB1 exon 3 deletions, a range of donor and acceptor positions (see [BED format](#bed-format)).
+
+Reads are deduplicated using the standard `0x400` BAM FLAG (set upstream by `sambamba markdup`, Picard `MarkDuplicates` or `samtools markdup`) rather than any custom dedup logic; SkipSeek warns if the BAM header shows no duplicate-marking step. Output is a TSV and a JSON report, one row/entry per biomarker, with a `Y`/`N` detected call based on a configurable minimum dedup read-support threshold.
 
 ## Requirements
 
 - [Go 1.26+](https://go.dev/dl/) to build from source.
 - Input BAM must be:
   - Aligned (e.g. via STAR), **sorted by coordinate, and indexed** (`.bai` alongside the `.bam`).
-  - Duplicate-**marked**, not duplicate-removed (SAM FLAG `0x400`, e.g. via Picard/samtools `MarkDuplicates`).
+  - Duplicate-**marked**, not duplicate-removed (SAM FLAG `0x400`, e.g. via `sambamba markdup` or Picard `MarkDuplicates`). Without marking, `dedup_reads` equals `non_dedup_reads`.
 
 ## Install
 
@@ -73,15 +75,14 @@ SkipSeek checks the BAM header's chromosome lengths against the selected `-genom
 | Flag | Default | Description |
 |---|---|---|
 | `-bam` | *(required)* | Path to the sorted + indexed input BAM. |
-| `-bed` | *(built-in baseline, if one exists for `-genome-build`)* | Path to a BED file of candidate breakpoint regions. See [BED format](#bed-format) below. |
+| `-bed` | *(built-in baseline, if one exists for `-genome-build`)* | Path to a BED file of exon-skip junctions. See [BED format](#bed-format) below. |
 | `-out` | `skipseek` | Output path prefix; writes `<prefix>.tsv` and `<prefix>.json`. |
 | `-genome-build` | `38` | Reference genome build the BAM is aligned to: `37`/`GRCh37`/`hg19` or `38`/`GRCh38`/`hg38`. |
 | `-ignore-genome-build-mismatch` | `false` | Downgrade a detected genome build mismatch from a fatal error to a warning. |
-| `-mapq` | `0` | Minimum MAPQ to keep a read. |
+| `-mapq` | `1` | Minimum MAPQ to keep a read. |
 | `-threshold` | `5` | Default minimum dedup read support to call a region detected; overridden per-region by the BED's `call_read_threshold` column when present. |
-| `-padding` | `150` | bp to widen the indexed BAM query window beyond each region's breakpoints, to catch soft-clipped/split reads whose primary alignment starts outside the region. |
-| `-min-ngap-fraction` | `0.9` | Minimum fraction of a region's span a single CIGAR `N` op must cover to count as a junction-spanning read; `0` disables the check. |
-| `-split-read-tolerance` | `5` | bp tolerance for the SA-tag split-read fallback method's breakpoint boundary matching. |
+| `-padding` | `150` | bp to widen the indexed BAM query window beyond each junction, to catch soft-clipped/split reads whose primary alignment lies just outside it. |
+| `-junction-tolerance` | `5` | bp an observed junction's donor or acceptor may differ from a BED row's canonical junction and still count (both detection methods). Not applied to rows with explicit donor/acceptor windows. |
 | `-threads` / `-j` | number of CPUs | Number of BED regions to scan concurrently. |
 
 Run `skipseek -h` for the live list.
@@ -90,26 +91,33 @@ Set `NO_COLOR=1` to disable colored console output (auto-disabled already when o
 
 ### BED format
 
-Tab-separated, one row per candidate breakpoint region:
+Tab-separated, one row per exon-skip junction:
 
 ```
-chrom  start  end  name  gene  call_read_threshold
+chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window]]
 ```
 
-- `start`/`end` — 0-based, half-open, the exact flanking breakpoints of the skip junction (not a broad search window).
+- `start`/`end` — the **skipped intron** of the canonical skip junction, 0-based half-open (standard BED). `start` equals the 1-based position of the last retained base before the skip (the donor); `end` + 1 is the 1-based first retained base after it (the acceptor).
 - `name` — biomarker label, used as the output row/key.
 - `gene` — gene symbol, optionally `GENE;TRANSCRIPT`.
-- `call_read_threshold` — optional per-region override of `-threshold`.
+- `call_read_threshold` — optional per-region override of `-threshold`. Use `.` to leave it unset while still giving windows.
+- `donor_window` / `acceptor_window` — optional, given together, each a 1-based inclusive `lo-hi` range (like a samtools region). When present, any junction whose donor falls in `donor_window` and acceptor in `acceptor_window` counts, instead of only the canonical junction ± `-junction-tolerance`. The canonical junction must lie inside both windows.
 
-Example (the built-in GRCh38 baseline):
+The built-in GRCh38 baseline:
 
 ```
-chr3	41224021	41240445	CTNNB1_ex3_skip	CTNNB1	5
-chr7	55019017	55155946	EGFRvIII	EGFR	5
-chr7	116771498	116798337	MET_ex14	MET	5
+chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41224525	41224754-41225572
+chr7	55019365	55155829	EGFRvIII	EGFR	5
+chr7	116771654	116774880	MET_ex14	MET	5
 ```
 
-Multiple rows may share the same `name` (e.g. several candidate CTNNB1 breakpoint pairs) — their read counts are summed into a single output row.
+- **CTNNB1 exon 3** — canonical exon 2 → exon 4 junction. The windows also accept larger deletions that join exon 2 (or intron 2) to anywhere from intron 3 through the end of exon 5; every such junction removes all of exon 3, while normal splicing (exon 2 → 3, exon 3 → 4) never falls inside both windows.
+- **EGFRvIII** — exon 1 → exon 8.
+- **MET exon 14** — exon 13 → exon 15.
+
+Chromosome names match with or without a `chr` prefix, so the baseline works with both UCSC- and Ensembl-named BAMs.
+
+Multiple rows may share the same `name` — their read counts are summed into a single output row.
 
 ### Output
 

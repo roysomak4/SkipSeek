@@ -13,73 +13,78 @@ func rec(name string, pos int, flags sam.Flags, ops ...sam.CigarOp) *sam.Record 
 }
 
 func TestMatchesNGap(t *testing.T) {
-	region := bedio.Region{Start: 100, End: 200} // span 100
+	// Canonical skip junction: intron [100, 200).
+	region := bedio.Region{Start: 100, End: 200}
+
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
 
 	tests := []struct {
-		name        string
-		rec         *sam.Record
-		minNGapFrac float64
-		want        bool
+		name      string
+		rec       *sam.Record
+		tolerance int
+		want      bool
 	}{
 		{
-			name: "read fully inside region does not match",
-			// 120-170, never reaches region.Start (100) from at-or-before.
-			rec:         rec("r1", 120, 0, sam.NewCigarOp(sam.CigarMatch, 50)),
-			minNGapFrac: 0.9,
-			want:        false,
+			name: "read without an N op does not match",
+			rec:  rec("r1", 90, 0, m(50)),
+			want: false,
 		},
 		{
-			name: "clean N-gap spanning the region matches",
-			// 90-110 (M), 110-200 (N, len 90), 200-210 (M) => spans [90,210).
-			rec: rec("r2", 90, 0,
-				sam.NewCigarOp(sam.CigarMatch, 20),
-				sam.NewCigarOp(sam.CigarSkipped, 90),
-				sam.NewCigarOp(sam.CigarMatch, 10),
-			),
-			minNGapFrac: 0.9,
-			want:        true,
+			name: "N op exactly on the skip junction matches",
+			rec:  rec("r2", 90, 0, m(10), n(100), m(10)),
+			want: true,
 		},
 		{
-			name: "long deletion spanning the region is excluded by the N-op refinement",
-			// Same reference span as the N-gap case above, but via D not N.
-			rec: rec("r3", 90, 0,
-				sam.NewCigarOp(sam.CigarMatch, 20),
-				sam.NewCigarOp(sam.CigarDeletion, 90),
-				sam.NewCigarOp(sam.CigarMatch, 10),
-			),
-			minNGapFrac: 0.9,
-			want:        false,
+			name:      "N op a few bp off matches within tolerance",
+			rec:       rec("r3", 92, 0, m(10), n(101), m(10)), // intron [102, 203)
+			tolerance: 5,
+			want:      true,
 		},
 		{
-			name: "long deletion spanning the region matches when refinement disabled",
-			rec: rec("r3b", 90, 0,
-				sam.NewCigarOp(sam.CigarMatch, 20),
-				sam.NewCigarOp(sam.CigarDeletion, 90),
-				sam.NewCigarOp(sam.CigarMatch, 10),
-			),
-			minNGapFrac: 0,
-			want:        true,
+			name: "N op a few bp off does not match at zero tolerance",
+			rec:  rec("r3b", 92, 0, m(10), n(101), m(10)),
+			want: false,
 		},
 		{
-			name: "insertions and soft clips must not count as reference span",
-			// Reference-consuming span is only 20+80+5=105, ending at 195 -
-			// short of region.End (200). A buggy rpos that also summed the
-			// 50bp insertion and 5bp soft clip would wrongly reach 250.
-			rec: rec("r4", 90, 0,
-				sam.NewCigarOp(sam.CigarMatch, 20),
-				sam.NewCigarOp(sam.CigarSkipped, 80),
-				sam.NewCigarOp(sam.CigarMatch, 5),
-				sam.NewCigarOp(sam.CigarInsertion, 50),
+			name: "huge spurious intron spanning the whole locus does not match",
+			// Short anchor far upstream, intron [10, 1010) covers the region.
+			rec:       rec("r4", 0, 0, m(10), n(1000), m(50)),
+			tolerance: 5,
+			want:      false,
+		},
+		{
+			name: "normal splicing through the skipped exon does not match",
+			// Introns [100,150) and [170,200): spans the junction, but no
+			// single N op skips the exon.
+			rec:       rec("r5", 90, 0, m(10), n(50), m(20), n(30), m(10)),
+			tolerance: 5,
+			want:      false,
+		},
+		{
+			name:      "deletion across the junction does not match",
+			rec:       rec("r6", 90, 0, m(10), sam.NewCigarOp(sam.CigarDeletion, 100), m(10)),
+			tolerance: 5,
+			want:      false,
+		},
+		{
+			name: "insertions and soft clips do not shift the N op position",
+			// Only the 10M consumes reference before the N, so the intron
+			// still starts at 100. Counting the 5S/3I would push it to 108.
+			rec: rec("r7", 90, 0,
 				sam.NewCigarOp(sam.CigarSoftClipped, 5),
+				m(10),
+				sam.NewCigarOp(sam.CigarInsertion, 3),
+				n(100),
+				m(10),
 			),
-			minNGapFrac: 0.9,
-			want:        false,
+			want: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := MatchesNGap(tt.rec, region, tt.minNGapFrac)
+			got := MatchesNGap(tt.rec, region, tt.tolerance)
 			if got != tt.want {
 				t.Errorf("MatchesNGap() = %v, want %v", got, tt.want)
 			}
@@ -87,17 +92,36 @@ func TestMatchesNGap(t *testing.T) {
 	}
 }
 
+func TestMatchesNGapWindows(t *testing.T) {
+	// Variable-breakpoint region: intron may start in [90, 110] and end in
+	// [190, 250]. Tolerance is ignored.
+	region := bedio.Region{
+		Start: 100, End: 200,
+		IntronStarts: &bedio.Window{Lo: 90, Hi: 110},
+		IntronEnds:   &bedio.Window{Lo: 190, Hi: 250},
+	}
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
+
+	if !MatchesNGap(rec("in", 85, 0, m(10), n(145), m(10)), region, 0) { // intron [95, 240)
+		t.Error("junction inside both windows should match")
+	}
+	if MatchesNGap(rec("short", 85, 0, m(10), n(90), m(10)), region, 100) { // intron [95, 185)
+		t.Error("junction ending before the acceptor window should not match, whatever the tolerance")
+	}
+}
+
 func spanningRecord(name string, flags sam.Flags) *sam.Record {
 	return rec(name, 90, flags,
-		sam.NewCigarOp(sam.CigarMatch, 20),
-		sam.NewCigarOp(sam.CigarSkipped, 90),
+		sam.NewCigarOp(sam.CigarMatch, 10),
+		sam.NewCigarOp(sam.CigarSkipped, 100),
 		sam.NewCigarOp(sam.CigarMatch, 10),
 	)
 }
 
 func TestTallyDedupCounting(t *testing.T) {
 	region := bedio.Region{Start: 100, End: 200, Biomarker: "METex14", Gene: "MET", Threshold: 2}
-	opts := Options{MinNGapFraction: 0.9}
+	opts := Options{JunctionTolerance: 5}
 
 	t.Run("distinct QNAMEs count independently", func(t *testing.T) {
 		records := []*sam.Record{

@@ -109,8 +109,34 @@ func HeaderRefLengths(bamPath string) (map[string]int, error) {
 	return lengths, nil
 }
 
+// DuplicatesMarked reports whether bamPath's header records a
+// duplicate-marking step (an @PG line from Picard/GATK MarkDuplicates,
+// sambamba or samtools markdup, biobambam bammarkduplicates, or similar).
+// Without one, no read carries FLAG 0x400 and dedup counts silently equal
+// non-dedup counts. Like HeaderRefLengths, it needs no BAI index.
+func DuplicatesMarked(bamPath string) (bool, error) {
+	f, err := os.Open(bamPath)
+	if err != nil {
+		return false, fmt.Errorf("bamscan: %w", err)
+	}
+	defer f.Close()
+
+	reader, err := bam.NewReader(f, 1)
+	if err != nil {
+		return false, fmt.Errorf("bamscan: %s: %w", bamPath, err)
+	}
+
+	for _, p := range reader.Header().Progs() {
+		text := strings.ToLower(p.UID() + " " + p.Name() + " " + p.Command())
+		if strings.Contains(text, "markdup") || strings.Contains(text, "markduplicates") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Query returns the primary, mapped, MAPQ-passing alignment records
-// overlapping region, widened by the Scanner's padding on each side.
+// overlapping region's junction span (see bedio.Region.QuerySpan), widened by the Scanner's padding on each side.
 //
 // Secondary and supplementary alignments are always excluded: both
 // detection methods in package detect (CIGAR N-gap and SA-tag split-read)
@@ -123,11 +149,12 @@ func (s *Scanner) Query(region bedio.Region) ([]*sam.Record, error) {
 		return nil, err
 	}
 
-	beg := region.Start - s.padding
+	spanBeg, spanEnd := region.QuerySpan()
+	beg := spanBeg - s.padding
 	if beg < 0 {
 		beg = 0
 	}
-	end := region.End + s.padding
+	end := spanEnd + s.padding
 
 	chunks, err := s.idx.Chunks(ref, beg, end)
 	if err != nil {

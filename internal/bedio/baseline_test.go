@@ -26,9 +26,9 @@ func TestBaselineGRCh38(t *testing.T) {
 		start, end int
 		gene       string
 	}{
-		"CTNNB1_ex3_skip": {"chr3", 41224021, 41240445, "CTNNB1"},
-		"EGFRvIII":        {"chr7", 55019017, 55155946, "EGFR"},
-		"MET_ex14":        {"chr7", 116771498, 116798337, "MET"},
+		"CTNNB1_ex3_skip": {"chr3", 41224081, 41224953, "CTNNB1"},
+		"EGFRvIII":        {"chr7", 55019365, 55155829, "EGFR"},
+		"MET_ex14":        {"chr7", 116771654, 116774880, "MET"},
 	}
 	if len(regions) != len(want) {
 		t.Fatalf("got %d regions, want %d", len(regions), len(want))
@@ -45,6 +45,13 @@ func TestBaselineGRCh38(t *testing.T) {
 		}
 		if r.ThresholdOverride == nil || *r.ThresholdOverride != 5 {
 			t.Errorf("%s ThresholdOverride = %v, want 5", r.Biomarker, r.ThresholdOverride)
+		}
+	}
+
+	for _, r := range regions {
+		wantWindows := r.Biomarker == "CTNNB1_ex3_skip"
+		if (r.IntronStarts != nil) != wantWindows || (r.IntronEnds != nil) != wantWindows {
+			t.Errorf("%s windows = %v/%v, want windows only for CTNNB1", r.Biomarker, r.IntronStarts, r.IntronEnds)
 		}
 	}
 

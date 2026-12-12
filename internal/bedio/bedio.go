@@ -1,5 +1,5 @@
-// Package bedio parses the BED file describing candidate exon-skip breakpoint
-// regions into a slice of Region values.
+// Package bedio parses the BED file describing candidate exon-skip junctions
+// into a slice of Region values.
 package bedio
 
 import (
@@ -15,10 +15,22 @@ import (
 // specify a call_read_threshold.
 const DefaultThreshold = 5
 
-// Region is one candidate breakpoint pair read from the BED file.
+// Window is an inclusive range of 0-based reference positions.
+type Window struct {
+	Lo, Hi int
+}
+
+// Contains reports whether pos lies within w.
+func (w Window) Contains(pos int) bool {
+	return pos >= w.Lo && pos <= w.Hi
+}
+
+// Region is one candidate exon-skip junction read from the BED file.
 //
-// Start/End are the exact flanking breakpoints of the skip junction (0-based,
-// half-open, per BED convention), not a broad search window.
+// Start/End are the skipped intron of the canonical skip junction, 0-based
+// half-open per BED convention: Start is the first intron base (numerically
+// equal to the 1-based last base of the upstream exon, the donor), and End
+// is the 0-based first base of the downstream exon (the acceptor).
 type Region struct {
 	Chrom      string
 	Start      int
@@ -26,6 +38,16 @@ type Region struct {
 	Biomarker  string // BED "name" column
 	Gene       string
 	Transcript string
+
+	// IntronStarts/IntronEnds, when set, replace the canonical junction with
+	// ranges of accepted junctions: any N op (or split-read gap) whose
+	// intron starts within IntronStarts and ends within IntronEnds supports
+	// the region. They come from the optional donor_window/acceptor_window
+	// BED columns and are stored in the same 0-based intron coordinates as
+	// Start/End. nil means only the canonical junction (within the run's
+	// junction tolerance) counts - see JunctionWindows.
+	IntronStarts *Window
+	IntronEnds   *Window
 
 	// ThresholdOverride is the region's call_read_threshold column value, if
 	// present in the BED row. nil means the row didn't specify one, and the
@@ -38,14 +60,53 @@ type Region struct {
 	Threshold int
 }
 
+// JunctionWindows returns the ranges of intron start and intron end
+// positions (0-based, see Region) that support r. Explicit BED windows are
+// used as given; otherwise the canonical junction is widened by tolerance bp
+// on each side.
+func (r Region) JunctionWindows(tolerance int) (starts, ends Window) {
+	starts = Window{Lo: r.Start - tolerance, Hi: r.Start + tolerance}
+	ends = Window{Lo: r.End - tolerance, Hi: r.End + tolerance}
+	if r.IntronStarts != nil {
+		starts = *r.IntronStarts
+	}
+	if r.IntronEnds != nil {
+		ends = *r.IntronEnds
+	}
+	return starts, ends
+}
+
+// QuerySpan returns the 0-based half-open reference span covering every
+// junction r can match (canonical junction plus any explicit windows), for
+// the indexed BAM query.
+func (r Region) QuerySpan() (beg, end int) {
+	beg, end = r.Start, r.End
+	if r.IntronStarts != nil {
+		beg = min(beg, r.IntronStarts.Lo)
+	}
+	if r.IntronEnds != nil {
+		end = max(end, r.IntronEnds.Hi+1)
+	}
+	return beg, end
+}
+
 // Parse reads a BED file with columns:
 //
-//	chrom  start  end  name  gene  call_read_threshold
+//	chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window]]
 //
-// gene is expected in "GENE;TRANSCRIPT" form; call_read_threshold is
-// optional and may be omitted from a row entirely. Blank lines and lines
-// starting with '#' (comments) or "track"/"browser" (BED header lines) are
-// skipped.
+// start/end are the skipped intron of the canonical skip junction (see
+// Region). gene is expected in "GENE;TRANSCRIPT" form. call_read_threshold
+// is optional; leave it empty or "." to omit it while still giving windows.
+//
+// donor_window and acceptor_window are optional and go together. Each is a
+// 1-based inclusive "lo-hi" range, like a samtools region: donor_window
+// bounds the last retained base before the skip, acceptor_window the first
+// retained base after it. They let one row cover deletions whose breakpoints
+// vary from case to case (e.g. CTNNB1 exon 3 deletions that reach into
+// exons 2, 4 or 5); the canonical junction must lie inside them.
+//
+// Blank lines and lines starting with '#' (comments) or "track"/"browser"
+// (BED header lines) are skipped.
 func Parse(path string) ([]Region, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -101,12 +162,20 @@ func parse(r io.Reader) ([]Region, error) {
 			region.Gene, region.Transcript = gene, transcript
 		}
 
-		if len(fields) >= 6 && strings.TrimSpace(fields[5]) != "" {
-			threshold, err := strconv.Atoi(strings.TrimSpace(fields[5]))
-			if err != nil {
-				return nil, fmt.Errorf("line %d: invalid call_read_threshold %q: %w", lineNo, fields[5], err)
+		if len(fields) >= 6 {
+			if raw := strings.TrimSpace(fields[5]); raw != "" && raw != "." {
+				threshold, err := strconv.Atoi(raw)
+				if err != nil {
+					return nil, fmt.Errorf("line %d: invalid call_read_threshold %q: %w", lineNo, fields[5], err)
+				}
+				region.ThresholdOverride = &threshold
 			}
-			region.ThresholdOverride = &threshold
+		}
+
+		if len(fields) >= 7 {
+			if err := parseWindows(&region, fields[6:]); err != nil {
+				return nil, fmt.Errorf("line %d: %w", lineNo, err)
+			}
 		}
 
 		regions = append(regions, region)
@@ -116,6 +185,58 @@ func parse(r io.Reader) ([]Region, error) {
 	}
 
 	return regions, nil
+}
+
+// parseWindows sets region's IntronStarts/IntronEnds from the
+// donor_window and acceptor_window columns.
+func parseWindows(region *Region, cols []string) error {
+	if len(cols) < 2 {
+		return fmt.Errorf("donor_window given without acceptor_window")
+	}
+	donorLo, donorHi, err := parseRange(cols[0])
+	if err != nil {
+		return fmt.Errorf("invalid donor_window %q: %w", cols[0], err)
+	}
+	accLo, accHi, err := parseRange(cols[1])
+	if err != nil {
+		return fmt.Errorf("invalid acceptor_window %q: %w", cols[1], err)
+	}
+
+	// 1-based donor d -> 0-based intron start d; 1-based acceptor a ->
+	// 0-based exclusive intron end a-1.
+	starts := Window{Lo: donorLo, Hi: donorHi}
+	ends := Window{Lo: accLo - 1, Hi: accHi - 1}
+
+	if !starts.Contains(region.Start) {
+		return fmt.Errorf("donor_window %s does not contain the canonical donor %d", cols[0], region.Start)
+	}
+	if !ends.Contains(region.End) {
+		return fmt.Errorf("acceptor_window %s does not contain the canonical acceptor %d", cols[1], region.End+1)
+	}
+	if starts.Hi >= ends.Lo {
+		return fmt.Errorf("donor_window must end before acceptor_window starts")
+	}
+
+	region.IntronStarts, region.IntronEnds = &starts, &ends
+	return nil
+}
+
+// parseRange parses a 1-based inclusive "lo-hi" range.
+func parseRange(raw string) (lo, hi int, err error) {
+	a, b, ok := strings.Cut(strings.TrimSpace(raw), "-")
+	if !ok {
+		return 0, 0, fmt.Errorf("expected lo-hi")
+	}
+	if lo, err = strconv.Atoi(a); err != nil {
+		return 0, 0, err
+	}
+	if hi, err = strconv.Atoi(b); err != nil {
+		return 0, 0, err
+	}
+	if lo < 1 || hi < lo {
+		return 0, 0, fmt.Errorf("need 1 <= lo <= hi")
+	}
+	return lo, hi, nil
 }
 
 // ChromEqual reports whether a and b name the same chromosome, tolerating a

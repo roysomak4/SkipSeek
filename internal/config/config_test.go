@@ -19,7 +19,8 @@ func TestParseRequiredFlags(t *testing.T) {
 		{"missing bam", []string{"-bed", "a.bed"}, true},
 		{"both present", []string{"-bam", "a.bam", "-bed", "a.bed"}, false},
 		{"negative threshold rejected", []string{"-bam", "a.bam", "-bed", "a.bed", "-threshold", "-1"}, true},
-		{"out-of-range ngap fraction rejected", []string{"-bam", "a.bam", "-bed", "a.bed", "-min-ngap-fraction", "1.5"}, true},
+		{"negative junction tolerance rejected", []string{"-bam", "a.bam", "-bed", "a.bed", "-junction-tolerance", "-1"}, true},
+		{"negative mapq rejected", []string{"-bam", "a.bam", "-bed", "a.bed", "-mapq", "-1"}, true},
 		{"invalid genome build rejected", []string{"-bam", "a.bam", "-bed", "a.bed", "-genome-build", "39"}, true},
 		{"genome build 37 accepted", []string{"-bam", "a.bam", "-bed", "a.bed", "-genome-build", "37"}, false},
 	}
@@ -43,6 +44,12 @@ func TestParseDefaults(t *testing.T) {
 	}
 	if cfg.OutPrefix != "skipseek" {
 		t.Errorf("OutPrefix default = %q, want %q", cfg.OutPrefix, "skipseek")
+	}
+	if cfg.MapQCutoff != 1 {
+		t.Errorf("MapQCutoff default = %d, want 1", cfg.MapQCutoff)
+	}
+	if cfg.JunctionTolerance != 5 {
+		t.Errorf("JunctionTolerance default = %d, want 5", cfg.JunctionTolerance)
 	}
 	if cfg.GenomeBuild != genome.GRCh38 {
 		t.Errorf("GenomeBuild default = %q, want %q", cfg.GenomeBuild, genome.GRCh38)

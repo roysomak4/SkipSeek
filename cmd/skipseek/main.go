@@ -1,5 +1,5 @@
 // Command skipseek detects exon-skipping events from targeted hybrid-capture
-// RNA-seq BAMs against a BED file of candidate breakpoint regions.
+// RNA-seq BAMs against a BED file of exon-skip junctions.
 package main
 
 import (
@@ -32,6 +32,7 @@ func run(args []string) error {
 	if err := checkGenomeBuild(cfg); err != nil {
 		return err
 	}
+	checkDuplicatesMarked(cfg)
 
 	regions, err := loadRegions(cfg)
 	if err != nil {
@@ -111,6 +112,20 @@ func checkGenomeBuild(cfg config.Config) error {
 		cfg.BamPath, cfg.GenomeBuild)
 }
 
+// checkDuplicatesMarked warns when the BAM header shows no duplicate-marking
+// step. dedup_reads relies on FLAG 0x400, so on an unmarked BAM it silently
+// equals non_dedup_reads and the threshold is applied to raw read counts.
+// This is a warning, not an error: an @PG line can be stripped by later
+// processing even when duplicates were marked. An unreadable header is left
+// for scanRegions to report.
+func checkDuplicatesMarked(cfg config.Config) {
+	marked, err := bamscan.DuplicatesMarked(cfg.BamPath)
+	if err != nil || marked {
+		return
+	}
+	logx.Warn("%s has no duplicate-marking step in its header (@PG); dedup_reads will equal non_dedup_reads unless duplicates are flagged (run e.g. sambamba markdup or Picard MarkDuplicates first)", cfg.BamPath)
+}
+
 // scanRegions queries and tallies every region using up to cfg.Threads
 // concurrent workers. Each worker opens its own bamscan.Scanner (its own
 // file handle) rather than sharing one, since region count is small but
@@ -140,10 +155,7 @@ func scanRegions(cfg config.Config, regions []bedio.Region) ([]detect.RegionResu
 		mu.Unlock()
 	}
 
-	opts := detect.Options{
-		MinNGapFraction:    cfg.MinNGapFraction,
-		SplitReadTolerance: cfg.SplitReadTolerance,
-	}
+	opts := detect.Options{JunctionTolerance: cfg.JunctionTolerance}
 
 	for w := 0; w < workers; w++ {
 		wg.Add(1)

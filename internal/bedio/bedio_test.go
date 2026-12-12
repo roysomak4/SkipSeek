@@ -53,6 +53,11 @@ func TestParseErrors(t *testing.T) {
 		{"non-numeric end", "chr7\t100\txyz\tname\tGENE;NM_1\n"},
 		{"end not greater than start", "chr7\t200\t100\tname\tGENE;NM_1\n"},
 		{"non-numeric threshold", "chr7\t100\t200\tname\tGENE;NM_1\tfive\n"},
+		{"donor window without acceptor window", "chr7\t100\t200\tname\tGENE\t5\t90-110\n"},
+		{"malformed window", "chr7\t100\t200\tname\tGENE\t5\t90:110\t190-210\n"},
+		{"window not containing canonical donor", "chr7\t100\t200\tname\tGENE\t5\t50-60\t190-210\n"},
+		{"window not containing canonical acceptor", "chr7\t100\t200\tname\tGENE\t5\t90-110\t300-310\n"},
+		{"overlapping windows", "chr7\t100\t200\tname\tGENE\t5\t90-195\t150-210\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,5 +65,44 @@ func TestParseErrors(t *testing.T) {
 				t.Errorf("parse(%q) succeeded, want error", tt.input)
 			}
 		})
+	}
+}
+
+func TestParseWindows(t *testing.T) {
+	// Canonical junction: donor 1-based 100, acceptor 1-based 201 -> intron
+	// [100, 200). Windows: donor 1-based 90-110, acceptor 1-based 191-251.
+	input := "chr3\t100\t200\tCTNNB1ex3\tCTNNB1\t.\t90-110\t191-251\n"
+	regions, err := parse(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	r := regions[0]
+	if r.ThresholdOverride != nil {
+		t.Errorf("ThresholdOverride = %v, want nil for \".\"", *r.ThresholdOverride)
+	}
+	if r.IntronStarts == nil || *r.IntronStarts != (Window{Lo: 90, Hi: 110}) {
+		t.Errorf("IntronStarts = %v, want {90 110}", r.IntronStarts)
+	}
+	if r.IntronEnds == nil || *r.IntronEnds != (Window{Lo: 190, Hi: 250}) {
+		t.Errorf("IntronEnds = %v, want {190 250}", r.IntronEnds)
+	}
+
+	starts, ends := r.JunctionWindows(5)
+	if starts != *r.IntronStarts || ends != *r.IntronEnds {
+		t.Errorf("JunctionWindows ignored explicit windows: %v %v", starts, ends)
+	}
+	if beg, end := r.QuerySpan(); beg != 90 || end != 251 {
+		t.Errorf("QuerySpan() = %d,%d, want 90,251", beg, end)
+	}
+}
+
+func TestJunctionWindowsTolerance(t *testing.T) {
+	r := Region{Start: 100, End: 200}
+	starts, ends := r.JunctionWindows(5)
+	if starts != (Window{Lo: 95, Hi: 105}) || ends != (Window{Lo: 195, Hi: 205}) {
+		t.Errorf("JunctionWindows(5) = %v %v", starts, ends)
+	}
+	if beg, end := r.QuerySpan(); beg != 100 || end != 200 {
+		t.Errorf("QuerySpan() = %d,%d, want 100,200", beg, end)
 	}
 }

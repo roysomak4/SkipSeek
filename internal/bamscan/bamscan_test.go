@@ -207,3 +207,38 @@ func TestScannerQueryUnknownChrom(t *testing.T) {
 		t.Error("Query() with unknown chromosome, want error, got nil")
 	}
 }
+
+func TestDuplicatesMarked(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+		want   bool
+	}{
+		{"no @PG lines", "@HD\tVN:1.6\tSO:coordinate\n", false},
+		{"aligner and sort only", "@HD\tVN:1.6\tSO:coordinate\n@PG\tID:STAR\tPN:STAR\n@PG\tID:samtools\tPN:samtools\tPP:STAR\tCL:samtools sort\n", false},
+		{"sambamba markdup (no PN)", "@HD\tVN:1.6\tSO:coordinate\n@PG\tID:sambamba\tCL:markdup -t 8 in.bam out.bam\n", true},
+		{"Picard MarkDuplicates", "@HD\tVN:1.6\tSO:coordinate\n@PG\tID:MarkDuplicates\tPN:MarkDuplicates\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A Reference can belong to only one Header.
+			chr7, err := sam.NewReference("chr7", "", "", 1_000_000, nil, nil)
+			if err != nil {
+				t.Fatalf("sam.NewReference() error = %v", err)
+			}
+			header, err := sam.NewHeader([]byte(tt.header), []*sam.Reference{chr7})
+			if err != nil {
+				t.Fatalf("sam.NewHeader() error = %v", err)
+			}
+			bamPath := buildBAM(t, t.TempDir(), header, nil)
+
+			got, err := bamscan.DuplicatesMarked(bamPath)
+			if err != nil {
+				t.Fatalf("DuplicatesMarked() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("DuplicatesMarked() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

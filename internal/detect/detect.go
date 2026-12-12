@@ -5,8 +5,6 @@
 package detect
 
 import (
-	"math"
-
 	"github.com/biogo/hts/sam"
 
 	"github.com/roysomak4/SkipSeek/internal/bedio"
@@ -29,38 +27,34 @@ type RegionResult struct {
 	Threshold int
 }
 
-// Options tunes the matching thresholds of the two detection methods.
+// Options tunes junction matching for both detection methods.
 type Options struct {
-	// MinNGapFraction is the minimum fraction of (Region.End-Region.Start)
-	// a single CIGAR N op must span for a spanning read to count via the
-	// N-gap method. A value <= 0 disables the refinement, falling back to
-	// span containment alone.
-	MinNGapFraction float64
-
-	// SplitReadTolerance is how many bp a segment boundary may fall short
-	// of region.Start/region.End and still count as "at-or-before"/
-	// "at-or-after" for the SA-tag split-read fallback method.
-	SplitReadTolerance int
+	// JunctionTolerance is how many bp an observed junction's intron start
+	// or end may differ from a region's canonical junction and still count.
+	// It is not applied to regions with explicit donor/acceptor windows.
+	JunctionTolerance int
 }
 
-// MatchesNGap reports whether rec is an on-target, junction-spanning read
-// for region via the primary CIGAR N-gap method.
+// MatchesNGap reports whether rec supports region's skip junction via the
+// primary CIGAR N-gap method: rec must contain a single N op whose intron
+// starts and ends within region's junction windows (see
+// bedio.Region.JunctionWindows).
 //
-// rec.Start()/rec.End() already reflect only reference-consuming CIGAR ops
-// (github.com/biogo/hts computes this correctly), so insertions and soft
-// clips never inflate a read's reference span.
-func MatchesNGap(rec *sam.Record, region bedio.Region, minNGapFraction float64) bool {
-	if rec.Start() > region.Start || rec.End() < region.End {
-		return false
-	}
-	if minNGapFraction <= 0 {
-		return true
-	}
-
-	required := int(math.Ceil(minNGapFraction * float64(region.End-region.Start)))
+// Requiring both ends of one N op to land on the junction - rather than
+// the read merely spanning it - rejects reads that STAR aligns with a short
+// anchor and a huge spurious intron reaching across the whole locus, and
+// reads that span the region through normal splicing of the skipped exon.
+// N op positions are tracked over reference-consuming ops only, so
+// insertions and soft clips never shift them.
+func MatchesNGap(rec *sam.Record, region bedio.Region, tolerance int) bool {
+	starts, ends := region.JunctionWindows(tolerance)
+	pos := rec.Pos
 	for _, co := range rec.Cigar {
-		if co.Type() == sam.CigarSkipped && co.Len() >= required {
+		if co.Type() == sam.CigarSkipped && starts.Contains(pos) && ends.Contains(pos+co.Len()) {
 			return true
+		}
+		if co.Type().Consumes().Reference > 0 {
+			pos += co.Len()
 		}
 	}
 	return false
@@ -69,10 +63,10 @@ func MatchesNGap(rec *sam.Record, region bedio.Region, minNGapFraction float64) 
 // matches reports whether rec supports region's junction under either
 // detection method: CIGAR N-gap (primary) or SA-tag split-read (fallback).
 func matches(rec *sam.Record, region bedio.Region, opts Options) bool {
-	if MatchesNGap(rec, region, opts.MinNGapFraction) {
+	if MatchesNGap(rec, region, opts.JunctionTolerance) {
 		return true
 	}
-	return MatchesSplitRead(rec, region, opts.SplitReadTolerance)
+	return MatchesSplitRead(rec, region, opts.JunctionTolerance)
 }
 
 // Tally scans records (already filtered by bamscan to primary, mapped,
