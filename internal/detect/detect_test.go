@@ -111,6 +111,32 @@ func TestMatchesNGapWindows(t *testing.T) {
 	}
 }
 
+func TestMatchesNGapConstraints(t *testing.T) {
+	// Overlapping windows [50, 300]; the skip must remove 0-based base 150
+	// and must not lie within [120, 180].
+	region := bedio.Region{
+		Start: 100, End: 200,
+		IntronStarts:  &bedio.Window{Lo: 50, Hi: 300},
+		IntronEnds:    &bedio.Window{Lo: 50, Hi: 300},
+		MustRemove:    &bedio.Window{Lo: 150, Hi: 150},
+		ExcludeWithin: &bedio.Window{Lo: 120, Hi: 180},
+	}
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
+
+	// First N op [60, 100) misses base 150; the second, [110, 210), hits it.
+	j, ok := nGapJunction(rec("second", 50, 0, m(10), n(40), m(10), n(100), m(10)), region, 0)
+	if !ok || j.Donor != 110 || j.Acceptor != 211 {
+		t.Errorf("nGapJunction = %+v, %v; want the second N op (110>211)", j, ok)
+	}
+	if MatchesNGap(rec("miss", 50, 0, m(10), n(40), m(10)), region, 0) { // [60, 100)
+		t.Error("N op not removing must_remove base should not match")
+	}
+	if MatchesNGap(rec("inner", 120, 0, m(10), n(40), m(10)), region, 0) { // [130, 170)
+		t.Error("N op confined to exclude_within should not match")
+	}
+}
+
 func spanningRecord(name string, flags sam.Flags) *sam.Record {
 	return rec(name, 90, flags,
 		sam.NewCigarOp(sam.CigarMatch, 10),
@@ -222,5 +248,78 @@ func TestTallyNoMatchesHasEmptyJunctions(t *testing.T) {
 	got := Tally(bedio.Region{Start: 100, End: 200}, nil, Options{})
 	if got.Junctions == nil || len(got.Junctions) != 0 {
 		t.Errorf("Junctions = %#v, want empty non-nil slice", got.Junctions)
+	}
+}
+
+func TestTallyCallByJunction(t *testing.T) {
+	// Windows accept intron starts in [90, 110] and ends in [190, 210]:
+	// three reads on one junction, one read each on two others.
+	region := bedio.Region{
+		Chrom: "chr3", Start: 100, End: 200, Threshold: 3,
+		IntronStarts: &bedio.Window{Lo: 90, Hi: 110},
+		IntronEnds:   &bedio.Window{Lo: 190, Hi: 210},
+	}
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
+	records := []*sam.Record{
+		rec("a", 90, 0, m(10), n(100), m(10)), // [100, 200)
+		rec("b", 90, 0, m(10), n(100), m(10)),
+		rec("c", 90, 0, m(10), n(100), m(10)),
+		rec("d", 90, 0, m(5), n(100), m(10)),  // [95, 195)
+		rec("e", 90, 0, m(15), n(100), m(10)), // [105, 205)
+	}
+
+	total := Tally(region, records, Options{})
+	if total.CallByJunction || total.CallReads != 5 || !total.Detected {
+		t.Errorf("total basis: CallByJunction=%v CallReads=%d Detected=%v, want false/5/true",
+			total.CallByJunction, total.CallReads, total.Detected)
+	}
+
+	region.CallByJunction = true
+	got := Tally(region, records, Options{})
+	if got.DedupReads != 5 || got.CallReads != 3 || !got.Detected {
+		t.Errorf("junction basis at threshold 3: DedupReads=%d CallReads=%d Detected=%v, want 5/3/true",
+			got.DedupReads, got.CallReads, got.Detected)
+	}
+
+	region.Threshold = 4 // total (5) would pass; strongest junction (3) does not
+	if got := Tally(region, records, Options{}); got.Detected {
+		t.Errorf("junction basis at threshold 4: Detected = true, want false (strongest junction has 3)")
+	}
+}
+
+func TestTallyReads(t *testing.T) {
+	region := bedio.Region{Chrom: "chr3", Start: 100, End: 200, Threshold: 5}
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
+	records := []*sam.Record{
+		rec("r1", 90, 0, m(10), n(100), m(10)),
+		rec("r1", 95, sam.Duplicate, m(5), n(100), m(20)),
+		rec("other", 90, 0, m(50)), // does not match: not listed
+	}
+	got := Tally(region, records, Options{JunctionTolerance: 5})
+
+	if len(got.Reads) != 2 {
+		t.Fatalf("Reads = %+v, want the 2 matching records", got.Reads)
+	}
+	r := got.Reads[0]
+	want := Junction{Chrom: "chr3", Donor: 100, Acceptor: 201}
+	if r.Name != "r1" || r.Pos != 91 || r.Cigar != "10M100N10M" || r.Method != MethodNGap || r.Junction != want || r.Duplicate() {
+		t.Errorf("Reads[0] = %+v", r)
+	}
+	if !got.Reads[1].Duplicate() {
+		t.Errorf("Reads[1].Duplicate() = false, want true")
+	}
+
+	// One supporting read below threshold 5: not detected, but flagged.
+	if got.Detected || !got.NeedsReview() {
+		t.Errorf("Detected=%v NeedsReview=%v, want false/true", got.Detected, got.NeedsReview())
+	}
+	if none := Tally(region, records[2:], Options{}); none.NeedsReview() {
+		t.Errorf("NeedsReview() = true with no supporting reads")
+	}
+	region.Threshold = 1
+	if called := Tally(region, records, Options{}); !called.Detected || called.NeedsReview() {
+		t.Errorf("called region: Detected=%v NeedsReview=%v, want true/false", called.Detected, called.NeedsReview())
 	}
 }

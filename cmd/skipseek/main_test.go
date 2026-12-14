@@ -400,6 +400,22 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 	if len(rows) != 1 || rows[0] != "MET_ex14,MET,chr7,116771654,116774881,Y,6,6" {
 		t.Errorf("junction rows = %v, want the single canonical MET junction", rows)
 	}
+
+	// The reads file lists the records behind that junction, in the BAM's
+	// own contig naming.
+	reads, err := os.ReadFile(outPrefix + ".reads.tsv")
+	if err != nil {
+		t.Fatalf("reading reads tsv: %v", err)
+	}
+	readRows := strings.Split(strings.TrimSpace(string(reads)), "\n")[2:]
+	if len(readRows) < 6 {
+		t.Errorf("reads tsv has %d rows, want at least the 6 supporting reads:\n%s", len(readRows), reads)
+	}
+	for _, row := range readRows {
+		if f := strings.Fields(row); f[0] != "MET_ex14" || f[2] != "116771654" || f[3] != "116774881" {
+			t.Errorf("unexpected reads row %q", row)
+		}
+	}
 }
 
 func TestRunGenomeBuildMismatchIsFatal(t *testing.T) {

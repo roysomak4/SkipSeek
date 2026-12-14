@@ -58,7 +58,7 @@ Or build a single platform, e.g. `make build-linux-arm64`. Run `make help` for t
 skipseek -bam sample.bam -out sample_report
 ```
 
-By default this uses the app's built-in **GRCh38** baseline regions (MET, EGFR, CTNNB1) and writes `sample_report.tsv`, `sample_report.junctions.tsv` and `sample_report.json`. Supply your own BED to override the baseline entirely, or target GRCh37 (requires `-bed`, since no GRCh37 baseline is built in yet):
+By default this uses the app's built-in **GRCh38** baseline regions (MET, EGFR, CTNNB1) and writes `sample_report.tsv`, `sample_report.junctions.tsv`, `sample_report.reads.tsv` and `sample_report.json`. Supply your own BED to override the baseline entirely, or target GRCh37 (requires `-bed`, since no GRCh37 baseline is built in yet):
 
 ```sh
 # Custom regions
@@ -76,13 +76,14 @@ SkipSeek checks the BAM header's chromosome lengths against the selected `-genom
 |---|---|---|
 | `-bam` | *(required)* | Path to the sorted + indexed input BAM. |
 | `-bed` | *(built-in baseline, if one exists for `-genome-build`)* | Path to a BED file of exon-skip junctions. See [BED format](#bed-format) below. |
-| `-out` | `skipseek` | Output path prefix; writes `<prefix>.tsv`, `<prefix>.junctions.tsv` and `<prefix>.json`. |
+| `-out` | `skipseek` | Output path prefix; writes `<prefix>.tsv`, `<prefix>.junctions.tsv`, `<prefix>.reads.tsv` and `<prefix>.json`. |
 | `-genome-build` | `38` | Reference genome build the BAM is aligned to: `37`/`GRCh37`/`hg19` or `38`/`GRCh38`/`hg38`. |
 | `-ignore-genome-build-mismatch` | `false` | Downgrade a detected genome build mismatch from a fatal error to a warning. |
 | `-mapq` | `1` | Minimum MAPQ to keep a read. |
 | `-threshold` | `5` | Default minimum dedup read support to call a region detected; overridden per-region by the BED's `call_read_threshold` column when present. |
 | `-padding` | `150` | bp to widen the indexed BAM query window beyond each junction, to catch soft-clipped/split reads whose primary alignment lies just outside it. |
 | `-junction-tolerance` | `5` | bp an observed junction's donor or acceptor may differ from a BED row's canonical junction and still count (both detection methods). Not applied to rows with explicit donor/acceptor windows. |
+| `-max-review-reads` | `20` | Most reads listed per junction in `<prefix>.reads.tsv`; `0` lists all. Never affects counts or calls. |
 | `-threads` / `-j` | number of CPUs | Number of BED regions to scan concurrently. |
 
 Run `skipseek -h` for the live list.
@@ -94,24 +95,26 @@ Set `NO_COLOR=1` to disable colored console output (auto-disabled already when o
 Tab-separated, one row per exon-skip junction:
 
 ```
-chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window]]
+chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window  [must_remove  [exclude_within  [call_by]]]]]
 ```
 
 - `start`/`end` — the **skipped intron** of the canonical skip junction, 0-based half-open (standard BED). `start` equals the 1-based position of the last retained base before the skip (the donor); `end` + 1 is the 1-based first retained base after it (the acceptor).
 - `name` — biomarker label, used as the output row/key.
 - `gene` — gene symbol, optionally `GENE;TRANSCRIPT`.
 - `call_read_threshold` — optional per-region override of `-threshold`. Use `.` to leave it unset while still giving windows.
-- `donor_window` / `acceptor_window` — optional, given together, each a 1-based inclusive `lo-hi` range (like a samtools region). When present, any junction whose donor falls in `donor_window` and acceptor in `acceptor_window` counts, instead of only the canonical junction ± `-junction-tolerance`. The canonical junction must lie inside both windows.
+- `donor_window` / `acceptor_window` — optional, given together, each a 1-based inclusive `lo-hi` range (like a samtools region). When present, any junction whose donor falls in `donor_window` and acceptor in `acceptor_window` counts, instead of only the canonical junction ± `-junction-tolerance`. The canonical junction must lie inside both windows. The windows may overlap. Give `.` for both to leave them unset (e.g. to reach `call_by` on a row without windows).
+- `must_remove` / `exclude_within` — optional, need the windows, each a 1-based inclusive `lo-hi` base range (`.` leaves one unset). A junction accepted by the windows counts only if the sequence it skips includes at least one base of `must_remove` and does not lie entirely inside `exclude_within`. The canonical junction must pass both.
+- `call_by` — optional: `total` (default) calls the region when its total dedup reads reach the threshold; `junction` calls it when the single strongest junction's dedup reads do. A real deletion gives one dominant junction, while background splicing noise is spread over many weak ones.
 
 The built-in GRCh38 baseline:
 
 ```
-chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41224525	41224754-41225572
+chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41225572	41224021-41225572	41224609-41224647	41224526-41224753	junction
 chr7	55019365	55155829	EGFRvIII	EGFR	5
 chr7	116771654	116774880	MET_ex14	MET	5
 ```
 
-- **CTNNB1 exon 3** — canonical exon 2 → exon 4 junction. The windows also accept larger deletions that join exon 2 (or intron 2) to anywhere from intron 3 through the end of exon 5; every such junction removes all of exon 3, while normal splicing (exon 2 → 3, exon 3 → 4) never falls inside both windows.
+- **CTNNB1 exon 3** — canonical exon 2 → exon 4 junction, but exon 3 loss takes several shapes: exon 2 (or intron 2) joined to exon 4 or 5, exon 2 joined to the middle of exon 3, or early exon 3 joined to the middle of exon 4. What they share is the loss of the GSK3β degron, codons 33–45 (c.97–135, `must_remove`). So any junction with both ends between the start of exon 2 and the edge of exon 5 counts if it removes part of the degron, unless the deletion is confined to exon 3 (`exclude_within`): an in-exon deletion is not exon 3 skipping. Normal splicing (exon 2 → 3, exon 3 → 4) never removes degron bases. The call uses the strongest single junction, at 5 dedup reads.
 - **EGFRvIII** — exon 1 → exon 8.
 - **MET exon 14** — exon 13 → exon 15.
 
@@ -125,11 +128,15 @@ Multiple rows may share the same `name` — their read counts are summed into a 
 
 ```
 #genome_build: GRCh38
-biomarker        gene    non_dedup_reads  dedup_reads  detected
-MET_ex14         MET     42               38           Y
-EGFRvIII         EGFR    3                2            N
-CTNNB1_ex3_skip  CTNNB1  0                0            N
+biomarker        gene    non_dedup_reads  dedup_reads  detected  call_basis  call_reads  threshold  review
+MET_ex14         MET     42               38           Y         total       38          5          N
+EGFRvIII         EGFR    3                2            N         total       2           5          Y
+CTNNB1_ex3_skip  CTNNB1  0                0            N         junction    0           5          N
 ```
+
+`detected` is `call_reads` ≥ `threshold`. `call_reads` is `dedup_reads` when `call_basis` is `total`, or the strongest single junction's dedup reads when it is `junction` (see `call_by` above).
+
+`review` is `Y` when a biomarker is not detected but at least one dedup read supports one of its junctions. The call stays `N`; the flag marks a sub-threshold signal for manual review instead of dropping it silently, and the run also prints a warning for it. Its reads are in the reads TSV below.
 
 **Junction TSV** (`<prefix>.junctions.tsv`), one row per exact junction observed, strongest first within each biomarker. `donor`/`acceptor` are 1-based: the last retained base before the skipped sequence and the first retained base after it. `canonical` is `Y` for the BED row's canonical junction and `N` for a variant accepted by `-junction-tolerance` or by donor/acceptor windows. Each biomarker's rows sum to its totals in the main TSV; biomarkers without supporting reads have no rows.
 
@@ -143,6 +150,17 @@ EGFRvIII         EGFR    chr7   55019365   55155830   Y          3              
 
 This shows which form of an event a sample carries — for CTNNB1, the classic exon 3 skip versus a larger deletion — and helps spot alignment artefacts.
 
+**Reads TSV** (`<prefix>.reads.tsv`), the alignment records behind each junction, for finding them in a genome browser such as IGV (e.g. right-click → *Select by name…*). One row per record; a read's mates and supplementary/secondary records that matched each get a row. Junctions follow the junction TSV's order; within a junction, reads with a non-duplicate record come first, then by name.
+
+```
+#genome_build: GRCh38
+biomarker  gene  donor      acceptor   read_name             chrom  pos        flag  mapq  cigar              duplicate  method
+EGFRvIII   EGFR  55019365   55155830   READ:1:1101:1000:2000 7      55019300   163   255   66M136464N85M      N          ngap
+EGFRvIII   EGFR  55019365   55155830   READ:1:1101:1000:2000 7      55155830   83    255   66S85M             N          splitread
+```
+
+`donor`/`acceptor` name the junction the read was counted under. `chrom`, `pos` (1-based), `flag`, `mapq` and `cigar` are the record's own, with the BAM's contig names. `duplicate` is `Y` for FLAG `0x400` records, which genome browsers hide by default. `method` is the detection method that matched the record. At most `-max-review-reads` reads are listed per junction; every junction with fewer reads, which covers every sub-threshold signal at the default, is listed in full.
+
 **JSON** (`<prefix>.json`), an object keyed by biomarker name, with the same junction breakdown:
 
 ```json
@@ -154,6 +172,10 @@ This shows which form of an event a sample carries — for CTNNB1, the classic e
       "non_dedup_reads": 42,
       "dedup_reads": 38,
       "detected": true,
+      "call_basis": "total",
+      "call_reads": 38,
+      "threshold": 5,
+      "review": false,
       "junctions": [
         {"chrom": "chr7", "donor": 116771654, "acceptor": 116774881, "canonical": true, "non_dedup_reads": 40, "dedup_reads": 36},
         {"chrom": "chr7", "donor": 116771651, "acceptor": 116774878, "canonical": false, "non_dedup_reads": 2, "dedup_reads": 2}

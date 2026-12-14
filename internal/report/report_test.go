@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/biogo/hts/sam"
+
 	"github.com/roysomak4/SkipSeek/internal/detect"
 )
 
@@ -76,6 +78,10 @@ func TestWriteTSVAndJSON(t *testing.T) {
 	}
 	if !strings.Contains(tsv, "biomarker") || !strings.Contains(tsv, "detected") {
 		t.Errorf("tsv missing expected header: %s", tsv)
+	}
+	if lines := strings.Split(tsv, "\n"); len(lines) < 2 ||
+		strings.Join(strings.Fields(lines[1]), ",") != "biomarker,gene,non_dedup_reads,dedup_reads,detected,call_basis,call_reads,threshold,review" {
+		t.Errorf("tsv header = %q", lines[1])
 	}
 	if !strings.Contains(tsv, "METex14") || !strings.Contains(tsv, "Y") {
 		t.Errorf("tsv missing detected METex14 row: %s", tsv)
@@ -190,5 +196,108 @@ func TestWriteJunctionReports(t *testing.T) {
 	}
 	if !strings.Contains(string(jsonBytes), `"junctions": []`) {
 		t.Errorf("expected EGFRvIII to carry an empty junctions list, got:\n%s", jsonBytes)
+	}
+}
+
+func TestAggregateCallByJunction(t *testing.T) {
+	// Two rows for one biomarker; one calls by junction. The merged call
+	// uses the merged per-junction counts: junction X gets 3 + 2 = 5.
+	x := detect.Junction{Chrom: "chr3", Donor: 100, Acceptor: 201}
+	y := detect.Junction{Chrom: "chr3", Donor: 105, Acceptor: 206}
+	out := Aggregate([]detect.RegionResult{
+		{Biomarker: "CTNNB1ex3", DedupReads: 4, Threshold: 5, CallByJunction: true, Junctions: []detect.JunctionCount{
+			{Junction: x, DedupReads: 3}, {Junction: y, DedupReads: 1},
+		}},
+		{Biomarker: "CTNNB1ex3", DedupReads: 2, Threshold: 5, Junctions: []detect.JunctionCount{
+			{Junction: x, DedupReads: 2},
+		}},
+	})
+	got := out[0]
+	if !got.CallByJunction || got.CallReads != 5 || !got.Detected {
+		t.Errorf("merged: CallByJunction=%v CallReads=%d Detected=%v, want true/5/true",
+			got.CallByJunction, got.CallReads, got.Detected)
+	}
+}
+
+func TestWriteReadsTSV(t *testing.T) {
+	j1 := detect.Junction{Chrom: "chr3", Donor: 100, Acceptor: 201}
+	j2 := detect.Junction{Chrom: "chr3", Donor: 110, Acceptor: 205}
+	read := func(name string, j detect.Junction, pos int, flags sam.Flags) detect.SupportRead {
+		return detect.SupportRead{Name: name, Junction: j, Chrom: "3", Pos: pos, Flags: flags, MapQ: 255, Cigar: "10M100N10M", Method: detect.MethodNGap}
+	}
+	results := []detect.RegionResult{{
+		Biomarker: "CTNNB1ex3", Gene: "CTNNB1",
+		Junctions: []detect.JunctionCount{
+			{Junction: j1, NonDedupReads: 3, DedupReads: 2},
+			{Junction: j2, NonDedupReads: 1, DedupReads: 1},
+		},
+		Reads: []detect.SupportRead{
+			read("zeta", j2, 50, 0),
+			read("dupe", j1, 40, sam.Duplicate),
+			read("bravo", j1, 60, 0),
+			read("alpha", j1, 70, 0),
+			read("alpha", j1, 30, 0), // mate listed first: lower pos
+		},
+	}}
+
+	rows := func(max int) []string {
+		path := filepath.Join(t.TempDir(), "out.reads.tsv")
+		if err := WriteReadsTSV(path, "GRCh38", results, max); err != nil {
+			t.Fatalf("WriteReadsTSV() error = %v", err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if got := strings.Join(strings.Fields(lines[1]), ","); got != "biomarker,gene,donor,acceptor,read_name,chrom,pos,flag,mapq,cigar,duplicate,method" {
+			t.Errorf("header = %q", got)
+		}
+		var out []string
+		for _, l := range lines[2:] {
+			f := strings.Fields(l)
+			out = append(out, f[2]+">"+f[3]+":"+f[4]+"@"+f[6]+":"+f[10])
+		}
+		return out
+	}
+
+	// Strongest junction first; non-duplicate reads before all-duplicate
+	// ones, then by name; a read's records in position order.
+	want := []string{"100>201:alpha@30:N", "100>201:alpha@70:N", "100>201:bravo@60:N", "100>201:dupe@40:Y", "110>205:zeta@50:N"}
+	if got := rows(0); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("rows = %v, want %v", got, want)
+	}
+	want = []string{"100>201:alpha@30:N", "100>201:alpha@70:N", "110>205:zeta@50:N"}
+	if got := rows(1); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("rows with cap 1 = %v, want %v", got, want)
+	}
+}
+
+func TestAggregateKeepsReadsAndReview(t *testing.T) {
+	j := detect.Junction{Chrom: "chr3", Donor: 100, Acceptor: 201}
+	in := []detect.RegionResult{
+		{Biomarker: "B", Gene: "G", DedupReads: 1, NonDedupReads: 1, Threshold: 5,
+			Junctions: []detect.JunctionCount{{Junction: j, NonDedupReads: 1, DedupReads: 1}},
+			Reads:     []detect.SupportRead{{Name: "a", Junction: j}}},
+		{Biomarker: "B", Gene: "G", DedupReads: 1, NonDedupReads: 1, Threshold: 5,
+			Junctions: []detect.JunctionCount{{Junction: j, NonDedupReads: 1, DedupReads: 1}},
+			Reads:     []detect.SupportRead{{Name: "b", Junction: j}}},
+	}
+	out := Aggregate(in)
+	if len(out[0].Reads) != 2 {
+		t.Errorf("Reads = %+v, want both rows' reads", out[0].Reads)
+	}
+	if out[0].Detected || !out[0].NeedsReview() {
+		t.Errorf("Detected=%v NeedsReview=%v, want false/true", out[0].Detected, out[0].NeedsReview())
+	}
+
+	path := filepath.Join(t.TempDir(), "out.tsv")
+	if err := WriteTSV(path, "GRCh38", out); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if f := strings.Fields(lines[2]); f[4] != "N" || f[len(f)-1] != "Y" {
+		t.Errorf("row = %q, want detected N and review Y", lines[2])
 	}
 }

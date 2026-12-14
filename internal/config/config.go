@@ -35,6 +35,10 @@ type Config struct {
 	// split-read methods. Regions with explicit donor/acceptor windows in
 	// the BED ignore it.
 	JunctionTolerance int
+
+	// MaxReviewReads caps how many reads per junction <prefix>.reads.tsv
+	// lists; 0 lists all.
+	MaxReviewReads int
 }
 
 // Parse parses os.Args[1:]-style arguments into a Config.
@@ -44,13 +48,14 @@ func Parse(args []string) (Config, error) {
 	cfg := Config{}
 	fs.StringVar(&cfg.BamPath, "bam", "", "path to sorted+indexed input BAM (required)")
 	fs.StringVar(&cfg.BedPath, "bed", "", "path to BED file of exon-skip junctions; if omitted, falls back to the app's built-in baseline regions for -genome-build, if one exists")
-	fs.StringVar(&cfg.OutPrefix, "out", "skipseek", "output path prefix; writes <prefix>.tsv, <prefix>.junctions.tsv and <prefix>.json")
+	fs.StringVar(&cfg.OutPrefix, "out", "skipseek", "output path prefix; writes <prefix>.tsv, <prefix>.junctions.tsv, <prefix>.reads.tsv and <prefix>.json")
 	fs.IntVar(&cfg.MapQCutoff, "mapq", 1, "minimum MAPQ to keep a read")
 	fs.IntVar(&cfg.Threshold, "threshold", bedio.DefaultThreshold, "default minimum dedup read support to call a region detected; overridden per-region by the BED's call_read_threshold column when present")
 	fs.IntVar(&cfg.Padding, "padding", 150, "bp to widen the indexed BAM query window beyond each junction, to catch soft-clipped/split reads whose primary alignment lies just outside it")
 	fs.IntVar(&cfg.Threads, "threads", runtime.GOMAXPROCS(0), "number of BED regions to scan concurrently")
 	fs.IntVar(&cfg.Threads, "j", runtime.GOMAXPROCS(0), "alias for -threads")
 	fs.IntVar(&cfg.JunctionTolerance, "junction-tolerance", 5, "bp an observed junction's start or end may differ from a BED row's canonical skip junction and still count (ignored for rows with explicit donor/acceptor windows)")
+	fs.IntVar(&cfg.MaxReviewReads, "max-review-reads", 20, "most reads listed per junction in <prefix>.reads.tsv; 0 lists all (counts are never capped)")
 	genomeBuildFlag := fs.String("genome-build", "38", "human reference genome build the input BAM is aligned to: 37/GRCh37/hg19 or 38/GRCh38/hg38")
 	fs.BoolVar(&cfg.IgnoreGenomeBuildMismatch, "ignore-genome-build-mismatch", false, "downgrade a detected genome build mismatch from a fatal error to a warning; use only if you're certain the mismatch is a false positive")
 
@@ -84,6 +89,9 @@ func Parse(args []string) (Config, error) {
 	}
 	if cfg.JunctionTolerance < 0 {
 		return Config{}, fmt.Errorf("config: -junction-tolerance must be >= 0")
+	}
+	if cfg.MaxReviewReads < 0 {
+		return Config{}, fmt.Errorf("config: -max-review-reads must be >= 0")
 	}
 
 	return cfg, nil

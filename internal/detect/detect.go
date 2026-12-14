@@ -28,11 +28,53 @@ type RegionResult struct {
 	// that share a Biomarker.
 	Threshold int
 
+	// CallByJunction says Detected was decided on the strongest single
+	// junction's dedup reads rather than DedupReads (see
+	// bedio.Region.CallByJunction); CallReads is the support it was
+	// decided on.
+	CallByJunction bool
+	CallReads      int
+
 	// Junctions breaks the read support down by the exact junction each
 	// read used, sorted by SortJunctions. Its counts sum to NonDedupReads
 	// and DedupReads.
 	Junctions []JunctionCount
+
+	// Reads lists every alignment record that supported a junction, so a
+	// reviewer can find them in a genome browser. Unordered; writers sort.
+	Reads []SupportRead
 }
+
+// SupportRead is one alignment record that supported a skip junction.
+type SupportRead struct {
+	Name string
+
+	// Junction is the junction the read's QNAME group was counted under
+	// (the one its first matching record used), so reads tie back to
+	// RegionResult.Junctions.
+	Junction Junction
+
+	// Chrom, Pos (1-based leftmost reference base), Flags, MapQ and Cigar
+	// describe the record as it sits in the BAM.
+	Chrom string
+	Pos   int
+	Flags sam.Flags
+	MapQ  byte
+	Cigar string
+
+	// Method is the detection method that matched it: MethodNGap or
+	// MethodSplitRead.
+	Method string
+}
+
+// Duplicate reports whether the record is FLAG 0x400 duplicate-marked.
+func (r SupportRead) Duplicate() bool { return r.Flags&sam.Duplicate != 0 }
+
+// Detection method names reported in SupportRead.Method.
+const (
+	MethodNGap      = "ngap"
+	MethodSplitRead = "splitread"
+)
 
 // Junction is an observed skip junction. Donor is the 1-based last
 // retained base before the skipped sequence, Acceptor the 1-based first
@@ -55,6 +97,27 @@ type JunctionCount struct {
 
 	NonDedupReads int
 	DedupReads    int
+}
+
+// Call sets r.CallReads and r.Detected from r's counts: the strongest
+// junction's dedup reads when r.CallByJunction, else r.DedupReads,
+// compared with r.Threshold.
+func (r *RegionResult) Call() {
+	r.CallReads = r.DedupReads
+	if r.CallByJunction {
+		r.CallReads = 0
+		for _, jc := range r.Junctions {
+			r.CallReads = max(r.CallReads, jc.DedupReads)
+		}
+	}
+	r.Detected = r.CallReads >= r.Threshold
+}
+
+// NeedsReview reports whether r is not called but has at least one
+// supporting dedup read: a sub-threshold signal a reviewer should look at
+// rather than have silently dropped.
+func (r RegionResult) NeedsReview() bool {
+	return !r.Detected && r.DedupReads > 0
 }
 
 // SortJunctions orders junctions by dedup read support, then non-dedup
@@ -98,8 +161,8 @@ type Options struct {
 
 // MatchesNGap reports whether rec supports region's skip junction via the
 // primary CIGAR N-gap method: rec must contain a single N op whose intron
-// starts and ends within region's junction windows (see
-// bedio.Region.JunctionWindows).
+// starts and ends within region's junction windows and passes its
+// must_remove/exclude_within constraints (see bedio.Region.Supports).
 //
 // Requiring both ends of one N op to land on the junction - rather than
 // the read merely spanning it - rejects reads that STAR aligns with a short
@@ -114,10 +177,9 @@ func MatchesNGap(rec *sam.Record, region bedio.Region, tolerance int) bool {
 
 // nGapJunction is MatchesNGap, also returning the matched junction.
 func nGapJunction(rec *sam.Record, region bedio.Region, tolerance int) (Junction, bool) {
-	starts, ends := region.JunctionWindows(tolerance)
 	pos := rec.Pos
 	for _, co := range rec.Cigar {
-		if co.Type() == sam.CigarSkipped && starts.Contains(pos) && ends.Contains(pos+co.Len()) {
+		if co.Type() == sam.CigarSkipped && region.Supports(pos, pos+co.Len(), tolerance) {
 			return junctionFromIntron(region.Chrom, pos, pos+co.Len()), true
 		}
 		if co.Type().Consumes().Reference > 0 {
@@ -129,12 +191,13 @@ func nGapJunction(rec *sam.Record, region bedio.Region, tolerance int) (Junction
 
 // match reports whether rec supports region's junction under either
 // detection method - CIGAR N-gap (primary) or SA-tag split-read (fallback) -
-// and which junction it used.
-func match(rec *sam.Record, region bedio.Region, opts Options) (Junction, bool) {
+// which junction it used, and which method matched.
+func match(rec *sam.Record, region bedio.Region, opts Options) (Junction, string, bool) {
 	if j, ok := nGapJunction(rec, region, opts.JunctionTolerance); ok {
-		return j, true
+		return j, MethodNGap, true
 	}
-	return splitReadJunction(rec, region, opts.JunctionTolerance)
+	j, ok := splitReadJunction(rec, region, opts.JunctionTolerance)
+	return j, MethodSplitRead, ok
 }
 
 // Tally scans records (already filtered by bamscan to primary, mapped,
@@ -156,9 +219,10 @@ func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResul
 		nonDup   bool
 	}
 	seen := make(map[string]*readState)
+	var reads []SupportRead
 
 	for _, rec := range records {
-		j, ok := match(rec, region, opts)
+		j, method, ok := match(rec, region, opts)
 		if !ok {
 			continue
 		}
@@ -170,6 +234,16 @@ func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResul
 		if rec.Flags&sam.Duplicate == 0 {
 			st.nonDup = true
 		}
+		reads = append(reads, SupportRead{
+			Name:     rec.Name,
+			Junction: st.junction,
+			Chrom:    refName(rec),
+			Pos:      rec.Pos + 1,
+			Flags:    rec.Flags,
+			MapQ:     rec.MapQ,
+			Cigar:    rec.Cigar.String(),
+			Method:   method,
+		})
 	}
 
 	result := RegionResult{
@@ -177,6 +251,9 @@ func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResul
 		Gene:       region.Gene,
 		Transcript: region.Transcript,
 		Threshold:  region.Threshold,
+
+		CallByJunction: region.CallByJunction,
+		Reads:          reads,
 	}
 	canonical := canonicalJunction(region)
 	byJunction := make(map[Junction]*JunctionCount)
@@ -193,13 +270,20 @@ func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResul
 			result.DedupReads++
 		}
 	}
-	result.Detected = result.DedupReads >= region.Threshold
-
 	result.Junctions = make([]JunctionCount, 0, len(byJunction))
 	for _, jc := range byJunction {
 		result.Junctions = append(result.Junctions, *jc)
 	}
 	SortJunctions(result.Junctions)
+	result.Call()
 
 	return result
+}
+
+// refName is rec's reference name as the BAM spells it, or "*" if unset.
+func refName(rec *sam.Record) string {
+	if rec.Ref == nil {
+		return "*"
+	}
+	return rec.Ref.Name()
 }

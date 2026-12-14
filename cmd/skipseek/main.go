@@ -60,7 +60,19 @@ func run(args []string) error {
 		return err
 	}
 
-	logx.Info("wrote %s.tsv, %s.junctions.tsv and %s.json", cfg.OutPrefix, cfg.OutPrefix, cfg.OutPrefix)
+	if err := report.WriteReadsTSV(cfg.OutPrefix+".reads.tsv", string(cfg.GenomeBuild), aggregated, cfg.MaxReviewReads); err != nil {
+		return err
+	}
+
+	for _, r := range aggregated {
+		if r.NeedsReview() {
+			logx.Warn("%s: not detected, but %d dedup read(s) support it (call reads %d < threshold %d); review %s.reads.tsv",
+				r.Biomarker, r.DedupReads, r.CallReads, r.Threshold, cfg.OutPrefix)
+		}
+	}
+
+	p := cfg.OutPrefix
+	logx.Info("wrote %s.tsv, %s.junctions.tsv, %s.reads.tsv and %s.json", p, p, p, p)
 	return nil
 }
 

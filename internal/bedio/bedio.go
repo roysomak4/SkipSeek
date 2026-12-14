@@ -49,6 +49,23 @@ type Region struct {
 	IntronStarts *Window
 	IntronEnds   *Window
 
+	// MustRemove, when set, requires a supporting junction's skipped
+	// sequence to include at least one base of it; ExcludeWithin, when set,
+	// rejects a junction whose skipped sequence lies entirely inside it.
+	// Both are stored as 0-based inclusive base ranges and come from the
+	// optional must_remove/exclude_within BED columns (which need windows).
+	// For CTNNB1 they say "the deletion must hit the degron codons 33-45,
+	// but a deletion confined to exon 3 is not exon 3 skipping".
+	MustRemove    *Window
+	ExcludeWithin *Window
+
+	// CallByJunction, from the optional call_by BED column ("junction"),
+	// makes the detected call compare the strongest single junction's dedup
+	// read support with Threshold, instead of the total across junctions.
+	// A real deletion produces one dominant junction, whereas background
+	// splicing noise is scattered over many weak ones.
+	CallByJunction bool
+
 	// ThresholdOverride is the region's call_read_threshold column value, if
 	// present in the BED row. nil means the row didn't specify one, and the
 	// CLI default should be used instead (see config.ResolveThresholds).
@@ -76,6 +93,31 @@ func (r Region) JunctionWindows(tolerance int) (starts, ends Window) {
 	return starts, ends
 }
 
+// Supports reports whether a junction whose skipped intron is the 0-based
+// half-open [start, end) supports r: both ends inside r's junction windows
+// (see JunctionWindows), a non-empty skip, and the MustRemove/ExcludeWithin
+// constraints when set. Both detection methods match through it.
+func (r Region) Supports(start, end, tolerance int) bool {
+	starts, ends := r.JunctionWindows(tolerance)
+	if !starts.Contains(start) || !ends.Contains(end) || start >= end {
+		return false
+	}
+	return r.constraintsAllow(start, end)
+}
+
+// constraintsAllow applies MustRemove and ExcludeWithin to the skipped
+// bases [start, end-1] (0-based inclusive).
+func (r Region) constraintsAllow(start, end int) bool {
+	last := end - 1
+	if m := r.MustRemove; m != nil && (start > m.Hi || last < m.Lo) {
+		return false
+	}
+	if x := r.ExcludeWithin; x != nil && start >= x.Lo && last <= x.Hi {
+		return false
+	}
+	return true
+}
+
 // QuerySpan returns the 0-based half-open reference span covering every
 // junction r can match (canonical junction plus any explicit windows), for
 // the indexed BAM query.
@@ -92,7 +134,7 @@ func (r Region) QuerySpan() (beg, end int) {
 
 // Parse reads a BED file with columns:
 //
-//	chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window]]
+//	chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window  [must_remove  [exclude_within  [call_by]]]]]
 //
 // start/end are the skipped intron of the canonical skip junction (see
 // Region). gene is expected in "GENE;TRANSCRIPT" form. call_read_threshold
@@ -103,7 +145,18 @@ func (r Region) QuerySpan() (beg, end int) {
 // bounds the last retained base before the skip, acceptor_window the first
 // retained base after it. They let one row cover deletions whose breakpoints
 // vary from case to case (e.g. CTNNB1 exon 3 deletions that reach into
-// exons 2, 4 or 5); the canonical junction must lie inside them.
+// exons 2, 4 or 5); the canonical junction must lie inside them. The two
+// windows may overlap.
+//
+// must_remove and exclude_within are optional 1-based inclusive "lo-hi"
+// base ranges that further filter junctions accepted by the windows (so
+// they need the windows; "." leaves one unset): the skipped sequence must
+// include at least one base of must_remove, and must not lie entirely
+// within exclude_within. The canonical junction must pass both.
+//
+// Giving "." for both windows leaves them unset, so a row without windows
+// can still reach call_by, which is "total" (default; "." also means it)
+// or "junction" - see Region.CallByJunction.
 //
 // Blank lines and lines starting with '#' (comments) or "track"/"browser"
 // (BED header lines) are skipped.
@@ -178,6 +231,16 @@ func parse(r io.Reader) ([]Region, error) {
 			}
 		}
 
+		if len(fields) >= 11 {
+			switch raw := strings.TrimSpace(fields[10]); raw {
+			case "", ".", "total":
+			case "junction":
+				region.CallByJunction = true
+			default:
+				return nil, fmt.Errorf("line %d: invalid call_by %q: want total or junction", lineNo, fields[10])
+			}
+		}
+
 		regions = append(regions, region)
 	}
 	if err := sc.Err(); err != nil {
@@ -192,6 +255,14 @@ func parse(r io.Reader) ([]Region, error) {
 func parseWindows(region *Region, cols []string) error {
 	if len(cols) < 2 {
 		return fmt.Errorf("donor_window given without acceptor_window")
+	}
+	if isUnset(cols[0]) && isUnset(cols[1]) {
+		for i, name := range constraintCols {
+			if len(cols) > 2+i && !isUnset(cols[2+i]) {
+				return fmt.Errorf("%s needs donor_window and acceptor_window", name)
+			}
+		}
+		return nil
 	}
 	donorLo, donorHi, err := parseRange(cols[0])
 	if err != nil {
@@ -213,12 +284,35 @@ func parseWindows(region *Region, cols []string) error {
 	if !ends.Contains(region.End) {
 		return fmt.Errorf("acceptor_window %s does not contain the canonical acceptor %d", cols[1], region.End+1)
 	}
-	if starts.Hi >= ends.Lo {
-		return fmt.Errorf("donor_window must end before acceptor_window starts")
-	}
-
 	region.IntronStarts, region.IntronEnds = &starts, &ends
+
+	// 1-based inclusive base range -> 0-based inclusive.
+	for i, dst := range []**Window{&region.MustRemove, &region.ExcludeWithin} {
+		if len(cols) <= 2+i {
+			break
+		}
+		if isUnset(cols[2+i]) {
+			continue
+		}
+		raw := strings.TrimSpace(cols[2+i])
+		lo, hi, err := parseRange(raw)
+		if err != nil {
+			return fmt.Errorf("invalid %s %q: %w", constraintCols[i], raw, err)
+		}
+		*dst = &Window{Lo: lo - 1, Hi: hi - 1}
+	}
+	if !region.constraintsAllow(region.Start, region.End) {
+		return fmt.Errorf("canonical junction %d>%d fails must_remove/exclude_within", region.Start, region.End+1)
+	}
 	return nil
+}
+
+var constraintCols = [...]string{"must_remove", "exclude_within"}
+
+// isUnset reports whether an optional BED column was left empty or ".".
+func isUnset(col string) bool {
+	col = strings.TrimSpace(col)
+	return col == "" || col == "."
 }
 
 // parseRange parses a 1-based inclusive "lo-hi" range.

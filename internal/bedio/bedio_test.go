@@ -57,7 +57,14 @@ func TestParseErrors(t *testing.T) {
 		{"malformed window", "chr7\t100\t200\tname\tGENE\t5\t90:110\t190-210\n"},
 		{"window not containing canonical donor", "chr7\t100\t200\tname\tGENE\t5\t50-60\t190-210\n"},
 		{"window not containing canonical acceptor", "chr7\t100\t200\tname\tGENE\t5\t90-110\t300-310\n"},
-		{"overlapping windows", "chr7\t100\t200\tname\tGENE\t5\t90-195\t150-210\n"},
+		{"malformed must_remove", "chr7\t100\t200\tname\tGENE\t5\t90-210\t90-210\t150:160\n"},
+		{"malformed exclude_within", "chr7\t100\t200\tname\tGENE\t5\t90-210\t90-210\t.\t95-\n"},
+		// Canonical intron [100,200) skips 1-based bases 101-200.
+		{"canonical junction misses must_remove", "chr7\t100\t200\tname\tGENE\t5\t90-210\t90-210\t250-260\n"},
+		{"invalid call_by", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\tmax\n"},
+		{"must_remove without windows", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t150-160\n"},
+		{"only one window unset", "chr7\t100\t200\tname\tGENE\t5\t.\t190-210\n"},
+		{"canonical junction inside exclude_within", "chr7\t100\t200\tname\tGENE\t5\t90-210\t90-210\t150-160\t95-205\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,5 +111,84 @@ func TestJunctionWindowsTolerance(t *testing.T) {
 	}
 	if beg, end := r.QuerySpan(); beg != 100 || end != 200 {
 		t.Errorf("QuerySpan() = %d,%d, want 100,200", beg, end)
+	}
+}
+
+func TestParseConstraints(t *testing.T) {
+	// Overlapping windows are allowed; must_remove/exclude_within are 1-based
+	// inclusive and stored 0-based.
+	input := "chr3\t100\t200\tname\tGENE\t5\t90-210\t90-210\t150-160\t120-180\n" +
+		"chr3\t100\t200\tname2\tGENE\t5\t90-210\t90-210\t.\t120-180\n"
+	regions, err := parse(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	r := regions[0]
+	if r.MustRemove == nil || *r.MustRemove != (Window{Lo: 149, Hi: 159}) {
+		t.Errorf("MustRemove = %v, want {149 159}", r.MustRemove)
+	}
+	if r.ExcludeWithin == nil || *r.ExcludeWithin != (Window{Lo: 119, Hi: 179}) {
+		t.Errorf("ExcludeWithin = %v, want {119 179}", r.ExcludeWithin)
+	}
+	if r2 := regions[1]; r2.MustRemove != nil || r2.ExcludeWithin == nil {
+		t.Errorf("\".\" must_remove: got MustRemove=%v ExcludeWithin=%v", r2.MustRemove, r2.ExcludeWithin)
+	}
+}
+
+func TestSupportsConstraints(t *testing.T) {
+	// Windows allow intron starts/ends in [90, 210]; the skip must remove a
+	// base of 1-based 150-160 and must not lie entirely within 1-based
+	// 120-180 (0-based 119-179).
+	r := Region{
+		Start: 100, End: 200,
+		IntronStarts:  &Window{Lo: 90, Hi: 210},
+		IntronEnds:    &Window{Lo: 90, Hi: 210},
+		MustRemove:    &Window{Lo: 149, Hi: 159},
+		ExcludeWithin: &Window{Lo: 119, Hi: 179},
+	}
+	tests := []struct {
+		name       string
+		start, end int // 0-based half-open intron
+		want       bool
+	}{
+		{"canonical", 100, 200, true},
+		{"overlaps must_remove at its last base", 159, 200, true},
+		{"overlaps must_remove at its first base", 100, 150, true},
+		{"ends just before must_remove", 100, 149, false},
+		{"starts just after must_remove", 160, 200, false},
+		{"confined to exclude_within", 130, 170, false},
+		{"exactly exclude_within", 119, 180, false},
+		{"one base past exclude_within", 118, 180, true},
+		{"donor outside window", 80, 200, false},
+		{"empty skip", 150, 150, false},
+		{"reversed (split-read segments out of order)", 170, 140, false},
+	}
+	for _, tt := range tests {
+		if got := r.Supports(tt.start, tt.end, 0); got != tt.want {
+			t.Errorf("%s: Supports(%d, %d) = %v, want %v", tt.name, tt.start, tt.end, got, tt.want)
+		}
+	}
+}
+
+func TestParseCallBy(t *testing.T) {
+	input := "chr7\t100\t200\tjunc\tGENE\t10\t.\t.\t.\t.\tjunction\n" +
+		"chr7\t100\t200\ttotal\tGENE\t10\t.\t.\t.\t.\ttotal\n" +
+		"chr7\t100\t200\tdefault\tGENE\t10\n" +
+		"chr3\t100\t200\twindowed\tGENE\t10\t90-210\t90-210\t150-160\t.\tjunction\n"
+	regions, err := parse(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	want := map[string]bool{"junc": true, "total": false, "default": false, "windowed": true}
+	for _, r := range regions {
+		if r.CallByJunction != want[r.Biomarker] {
+			t.Errorf("%s CallByJunction = %v, want %v", r.Biomarker, r.CallByJunction, want[r.Biomarker])
+		}
+	}
+	if r := regions[0]; r.IntronStarts != nil || r.IntronEnds != nil {
+		t.Errorf("\".\" windows should leave them unset, got %v %v", r.IntronStarts, r.IntronEnds)
+	}
+	if r := regions[3]; r.IntronStarts == nil || r.MustRemove == nil || r.ExcludeWithin != nil {
+		t.Errorf("windowed row: starts=%v must_remove=%v exclude_within=%v", r.IntronStarts, r.MustRemove, r.ExcludeWithin)
 	}
 }

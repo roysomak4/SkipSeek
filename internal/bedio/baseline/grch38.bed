@@ -1,10 +1,18 @@
 # SkipSeek built-in baseline, GRCh38.
-# chrom  start  end  name  gene  call_read_threshold  [donor_window  acceptor_window]
+# chrom  start  end  name  gene  call_read_threshold  [donor_window  acceptor_window  [must_remove  [exclude_within  [call_by]]]]
 # start/end: the skipped intron of the canonical skip junction (0-based, half-open).
 # Windows (1-based inclusive): range of the last retained base before / first retained base after the skip.
-# CTNNB1: classic exon 2 -> exon 4 junction; windows accept larger deletions joining exon 2 (or intron 2)
-# to anywhere from intron 3 through the end of exon 5 - every such junction removes all of exon 3.
-chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41224525	41224754-41225572
+# must_remove / exclude_within (1-based inclusive): the skipped sequence must include a base of must_remove
+# and must not lie entirely inside exclude_within.
+# CTNNB1: exon 3 loss takes several shapes - exon 2 (or intron 2) joined to exon 4/5, exon 2 joined to mid
+# exon 3, or early exon 3 joined to mid exon 4. What they share is losing the GSK3B degron, codons 33-45
+# (c.97-135 = 41224609-41224647), so a junction counts if both ends lie between the start of exon 2 and the
+# edge of exon 5 and its skipped sequence hits the degron - unless the deletion is confined to exon 3
+# (41224526-41224753), which is not exon 3 skipping. The call is made on the strongest single junction
+# (call_by junction): a real deletion yields one dominant junction, while background splicing noise is spread
+# over many weak ones. Threshold 5 (user's choice; on real data true cases had >= 27 reads on their strongest
+# junction, negatives <= 6).
+chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41225572	41224021-41225572	41224609-41224647	41224526-41224753	junction
 # EGFRvIII: exon 1 -> exon 8.
 chr7	55019365	55155829	EGFRvIII	EGFR	5
 # MET exon 14 skipping: exon 13 -> exon 15.

@@ -46,6 +46,9 @@ func TestBaselineGRCh38(t *testing.T) {
 		if r.ThresholdOverride == nil || *r.ThresholdOverride != 5 {
 			t.Errorf("%s ThresholdOverride = %v, want 5", r.Biomarker, r.ThresholdOverride)
 		}
+		if r.CallByJunction != (r.Biomarker == "CTNNB1_ex3_skip") {
+			t.Errorf("%s CallByJunction = %v, want true only for CTNNB1", r.Biomarker, r.CallByJunction)
+		}
 	}
 
 	for _, r := range regions {
@@ -59,6 +62,52 @@ func TestBaselineGRCh38(t *testing.T) {
 	for _, r := range regions {
 		if r.Gene == "AR" {
 			t.Errorf("baseline unexpectedly includes AR: %+v", r)
+		}
+	}
+}
+
+// TestBaselineCTNNB1Junctions checks the built-in CTNNB1 row against the
+// junction shapes seen in real data (donor > acceptor, 1-based).
+func TestBaselineCTNNB1Junctions(t *testing.T) {
+	regions, err := Baseline(genome.GRCh38)
+	if err != nil {
+		t.Fatalf("Baseline(GRCh38) error = %v", err)
+	}
+	var ctnnb1 Region
+	for _, r := range regions {
+		if r.Biomarker == "CTNNB1_ex3_skip" {
+			ctnnb1 = r
+		}
+	}
+
+	tests := []struct {
+		name            string
+		donor, acceptor int
+		want            bool
+	}{
+		{"canonical exon 2 -> exon 4", 41224081, 41224954, true},
+		{"exon 2 -> mid exon 4", 41224081, 41225103, true},
+		{"exon 2 -> exon 5 edge", 41224081, 41225572, true},
+		{"exon 2 -> past exon 5 edge", 41224081, 41225573, false},
+		{"intron 2 -> exon 4", 41224321, 41224954, true},
+		{"exon 2 -> mid exon 3, removes S33-T41", 41224081, 41224640, true},
+		{"exon 2 -> late exon 3", 41224077, 41224714, true},
+		{"early exon 3 -> mid exon 4", 41224530, 41225127, true},
+		{"exon 3 just before S45 -> exon 4", 41224645, 41225164, true},
+		{"intron 2 -> exon 3 upstream of the degron", 41224184, 41224596, false},
+		{"exon 3 after the degron -> exon 4", 41224698, 41225441, false},
+		{"normal exon 2 -> exon 3", 41224081, 41224526, false},
+		{"normal exon 3 -> exon 4", 41224753, 41224954, false},
+		{"exon 3 -> alternative exon 4 acceptor", 41224753, 41225103, false},
+		{"STAR giant intron into exon 3", 41155786, 41224662, false},
+		{"deletion confined to exon 3", 41224600, 41224700, false},
+		{"deletion of exon 3 start through the degron", 41224525, 41224700, false},
+		{"same, plus the last intron 2 base", 41224524, 41224700, true},
+	}
+	for _, tt := range tests {
+		// 1-based donor d -> intron start d; acceptor a -> intron end a-1.
+		if got := ctnnb1.Supports(tt.donor, tt.acceptor-1, 0); got != tt.want {
+			t.Errorf("%s (%d>%d): Supports = %v, want %v", tt.name, tt.donor, tt.acceptor, got, tt.want)
 		}
 	}
 }

@@ -28,7 +28,8 @@ type saSegment struct {
 // It requires two distinct segments among {rec's own alignment} ∪ {rec's SA
 // entries}, on region's chromosome and the same strand: one ending where the
 // skip's intron starts and another starting where it ends, both within
-// region's junction windows (see bedio.Region.JunctionWindows). That is the
+// region's junction windows and passing its constraints (see
+// bedio.Region.Supports). That is the
 // same junction an N op would have recorded, reconstructed from the split.
 func MatchesSplitRead(rec *sam.Record, region bedio.Region, tolerance int) bool {
 	_, ok := splitReadJunction(rec, region, tolerance)
@@ -70,10 +71,9 @@ func splitReadJunction(rec *sam.Record, region bedio.Region, tolerance int) (Jun
 		}
 	}
 
-	starts, ends := region.JunctionWindows(tolerance)
 	for i, upstream := range segments {
 		for j, downstream := range segments {
-			if i != j && starts.Contains(upstream.end) && ends.Contains(downstream.start) {
+			if i != j && region.Supports(upstream.end, downstream.start, tolerance) {
 				return junctionFromIntron(region.Chrom, upstream.end, downstream.start), true
 			}
 		}
