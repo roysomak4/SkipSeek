@@ -126,7 +126,7 @@ func TestMatchesNGapConstraints(t *testing.T) {
 
 	// First N op [60, 100) misses base 150; the second, [110, 210), hits it.
 	j, ok := nGapJunction(rec("second", 50, 0, m(10), n(40), m(10), n(100), m(10)), region, 0)
-	if !ok || j.Donor != 110 || j.Acceptor != 211 {
+	if !ok || j.junction.Donor != 110 || j.junction.Acceptor != 211 || j.leftAnchor != 10 || j.rightAnchor != 10 {
 		t.Errorf("nGapJunction = %+v, %v; want the second N op (110>211)", j, ok)
 	}
 	if MatchesNGap(rec("miss", 50, 0, m(10), n(40), m(10)), region, 0) { // [60, 100)
@@ -321,5 +321,99 @@ func TestTallyReads(t *testing.T) {
 	region.Threshold = 1
 	if called := Tally(region, records, Options{}); !called.Detected || called.NeedsReview() {
 		t.Errorf("called region: Detected=%v NeedsReview=%v, want true/false", called.Detected, called.NeedsReview())
+	}
+}
+
+func TestAnchor(t *testing.T) {
+	op := sam.NewCigarOp
+	c := sam.Cigar{op(sam.CigarSoftClipped, 9), op(sam.CigarMatch, 4), op(sam.CigarSkipped, 3226),
+		op(sam.CigarMatch, 100), op(sam.CigarInsertion, 2), op(sam.CigarMatch, 30), op(sam.CigarDeletion, 1), op(sam.CigarMatch, 10)}
+	if got := anchor(c[:2], true); got != 4 {
+		t.Errorf("left anchor = %d, want 4 (soft clip does not count)", got)
+	}
+	if got := anchor(c[3:], false); got != 130 {
+		t.Errorf("right anchor = %d, want 130 (insertion skipped, stops at the deletion)", got)
+	}
+}
+
+func TestTallierReadFilterAndInclusion(t *testing.T) {
+	// Skip intron [100, 300); inclusion junctions 100>151 and 200>301
+	// (1-based), i.e. introns [100, 150) and [200, 300).
+	three := 3
+	region := bedio.Region{
+		Chrom: "chr7", Start: 100, End: 300, Threshold: 2,
+		MinAnchor: 10, MaxMismatch: &three,
+		Inclusion: []bedio.InclusionJunction{{Donor: 100, Acceptor: 151}, {Donor: 200, Acceptor: 301}},
+	}
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	n := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSkipped, n) }
+	s := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarSoftClipped, n) }
+	withNM := func(r *sam.Record, nm int) *sam.Record {
+		aux, err := sam.NewAux(sam.NewTag("NM"), uint8(nm))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.AuxFields = append(r.AuxFields, aux)
+		return r
+	}
+	records := []*sam.Record{
+		withNM(rec("good", 80, 0, m(20), n(200), m(30)), 0),
+		withNM(rec("artifact", 96, 0, s(9), m(4), n(200), m(140)), 0), // 4 bp anchor
+		withNM(rec("noisy", 80, 0, m(20), n(200), m(30)), 6),          // too many mismatches
+		rec("nonm", 85, 0, m(15), n(200), m(30)),                      // no NM: passes
+		withNM(rec("dupgood", 80, sam.Duplicate, m(20), n(200), m(30)), 0),
+		rec("inc1", 80, 0, m(20), n(50), m(30)),                  // 100>151
+		rec("inc1", 140, 0, m(10), n(0+50), m(5)),                // mate, other junction shape: ignored
+		rec("inc2", 170, 0, m(30), n(100), m(20)),                // 200>301
+		rec("inc2dup", 170, sam.Duplicate, m(30), n(100), m(20)), // duplicate: not counted
+		rec("inc3", 170, 0, m(30), n(100), m(20)),
+	}
+	got := Tally(region, records, Options{})
+
+	if got.DedupReads != 4 || got.PassReads != 2 || !got.Filtered {
+		t.Errorf("DedupReads=%d PassReads=%d Filtered=%v, want 4/2/true", got.DedupReads, got.PassReads, got.Filtered)
+	}
+	if got.CallReads != 2 || !got.Detected {
+		t.Errorf("CallReads=%d Detected=%v, want the 2 passing reads to make the call", got.CallReads, got.Detected)
+	}
+	if len(got.Junctions) != 1 || got.Junctions[0].PassReads != 2 {
+		t.Errorf("Junctions = %+v, want one with PassReads 2", got.Junctions)
+	}
+	if len(got.Inclusion) != 2 || got.Inclusion[0].DedupReads != 1 || got.Inclusion[1].DedupReads != 2 {
+		t.Errorf("Inclusion = %+v, want 1 and 2 dedup reads", got.Inclusion)
+	}
+	if inc, ok := got.InclusionReads(); !ok || inc != 1.5 {
+		t.Errorf("InclusionReads = %v, %v; want 1.5", inc, ok)
+	}
+	if pct, ok := got.SkipPercent(); !ok || pct < 57.14 || pct > 57.15 { // 2 / (2 + 1.5)
+		t.Errorf("SkipPercent = %v, %v; want 57.14", pct, ok)
+	}
+	pass := map[string]bool{}
+	for _, rd := range got.Reads {
+		pass[rd.Name] = rd.Pass
+	}
+	if !pass["good"] || pass["artifact"] || pass["noisy"] || !pass["nonm"] {
+		t.Errorf("per-read pass = %v", pass)
+	}
+
+	// Only failing reads: not detected and, since none pass, not flagged
+	// for review either.
+	region.Threshold = 1
+	if r := Tally(region, []*sam.Record{records[1], records[2]}, Options{}); r.Detected || r.NeedsReview() || r.DedupReads != 2 {
+		t.Errorf("failing reads only: Detected=%v NeedsReview=%v DedupReads=%d", r.Detected, r.NeedsReview(), r.DedupReads)
+	}
+}
+
+func TestSkipPercentUnavailable(t *testing.T) {
+	if _, ok := (RegionResult{DedupReads: 3}).SkipPercent(); ok {
+		t.Error("SkipPercent without inclusion junctions should be unavailable")
+	}
+	r := RegionResult{Inclusion: []InclusionCount{{DedupReads: 0}}}
+	if _, ok := r.SkipPercent(); ok {
+		t.Error("SkipPercent with no reads either side should be unavailable")
+	}
+	r.DedupReads = 4 // unfiltered: all dedup reads count as skip reads
+	if pct, ok := r.SkipPercent(); !ok || pct != 100 {
+		t.Errorf("SkipPercent = %v, %v; want 100", pct, ok)
 	}
 }

@@ -66,6 +66,21 @@ type Region struct {
 	// splicing noise is scattered over many weak ones.
 	CallByJunction bool
 
+	// MinAnchor and MaxMismatch, from the options column's min_anchor and
+	// max_mismatch keys, are the read-quality rule for supporting reads: a
+	// read passes when it has at least MinAnchor aligned bases on each side
+	// of the junction and at most *MaxMismatch mismatches (NM tag). When
+	// either is set (see HasReadFilter) calls are made on passing reads
+	// only. Zero/nil means no limit.
+	MinAnchor   int
+	MaxMismatch *int
+
+	// Inclusion lists the normal splice junctions of the skipped sequence
+	// (e.g. MET exon 13 -> 14 and exon 14 -> 15), from the options column's
+	// inclusion key. Their read support measures the included isoform, so
+	// the skip can be reported as a fraction of the gene's transcripts.
+	Inclusion []InclusionJunction
+
 	// ThresholdOverride is the region's call_read_threshold column value, if
 	// present in the BED row. nil means the row didn't specify one, and the
 	// CLI default should be used instead (see config.ResolveThresholds).
@@ -75,6 +90,35 @@ type Region struct {
 	// this region detected. It is left unresolved (zero) until
 	// config.ResolveThresholds is applied.
 	Threshold int
+}
+
+// InclusionJunction is a normal splice junction of the skipped sequence.
+// Donor is the 1-based last base of the upstream exon, Acceptor the 1-based
+// first base of the downstream exon (the same convention as the junction
+// reports).
+type InclusionJunction struct {
+	Donor, Acceptor int
+}
+
+// HasReadFilter reports whether r sets a read-quality rule (MinAnchor or
+// MaxMismatch).
+func (r Region) HasReadFilter() bool {
+	return r.MinAnchor > 0 || r.MaxMismatch != nil
+}
+
+// PassesReadFilter reports whether a supporting read with the given anchors
+// (aligned bases either side of the junction) and mismatch count passes r's
+// read-quality rule. A negative mismatches means the read carries no NM tag;
+// the mismatch limit is then not applied, so a missing tag never drops a
+// read.
+func (r Region) PassesReadFilter(leftAnchor, rightAnchor, mismatches int) bool {
+	if leftAnchor < r.MinAnchor || rightAnchor < r.MinAnchor {
+		return false
+	}
+	if r.MaxMismatch != nil && mismatches >= 0 && mismatches > *r.MaxMismatch {
+		return false
+	}
+	return true
 }
 
 // JunctionWindows returns the ranges of intron start and intron end
@@ -129,12 +173,17 @@ func (r Region) QuerySpan() (beg, end int) {
 	if r.IntronEnds != nil {
 		end = max(end, r.IntronEnds.Hi+1)
 	}
+	// Inclusion junctions: intron [Donor, Acceptor-1) in 0-based terms.
+	for _, j := range r.Inclusion {
+		beg = min(beg, j.Donor)
+		end = max(end, j.Acceptor-1)
+	}
 	return beg, end
 }
 
 // Parse reads a BED file with columns:
 //
-//	chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window  [must_remove  [exclude_within  [call_by]]]]]
+//	chrom  start  end  name  gene  [call_read_threshold  [donor_window  acceptor_window  [must_remove  [exclude_within  [call_by  [options]]]]]]
 //
 // start/end are the skipped intron of the canonical skip junction (see
 // Region). gene is expected in "GENE;TRANSCRIPT" form. call_read_threshold
@@ -157,6 +206,15 @@ func (r Region) QuerySpan() (beg, end int) {
 // Giving "." for both windows leaves them unset, so a row without windows
 // can still reach call_by, which is "total" (default; "." also means it)
 // or "junction" - see Region.CallByJunction.
+//
+// options is an optional ";"-separated list of key=value settings ("."
+// for none):
+//
+//	min_anchor=N      supporting reads need >= N aligned bases each side of the junction
+//	max_mismatch=N    supporting reads need <= N mismatches (NM tag)
+//	inclusion=D>A,... normal junctions of the skipped sequence, 1-based donor>acceptor
+//
+// See Region.MinAnchor, Region.MaxMismatch and Region.Inclusion.
 //
 // Blank lines and lines starting with '#' (comments) or "track"/"browser"
 // (BED header lines) are skipped.
@@ -241,6 +299,15 @@ func parse(r io.Reader) ([]Region, error) {
 			}
 		}
 
+		if len(fields) >= 12 {
+			if err := parseOptions(&region, fields[11]); err != nil {
+				return nil, fmt.Errorf("line %d: %w", lineNo, err)
+			}
+		}
+		if len(fields) > 12 {
+			return nil, fmt.Errorf("line %d: expected at most 12 columns, got %d", lineNo, len(fields))
+		}
+
 		regions = append(regions, region)
 	}
 	if err := sc.Err(); err != nil {
@@ -303,6 +370,54 @@ func parseWindows(region *Region, cols []string) error {
 	}
 	if !region.constraintsAllow(region.Start, region.End) {
 		return fmt.Errorf("canonical junction %d>%d fails must_remove/exclude_within", region.Start, region.End+1)
+	}
+	return nil
+}
+
+// parseOptions sets region's read filter and inclusion junctions from the
+// options column.
+func parseOptions(region *Region, col string) error {
+	if isUnset(col) {
+		return nil
+	}
+	seen := make(map[string]bool)
+	for _, item := range strings.Split(strings.TrimSpace(col), ";") {
+		if strings.TrimSpace(item) == "" {
+			continue
+		}
+		key, val, ok := strings.Cut(item, "=")
+		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
+		if !ok || val == "" {
+			return fmt.Errorf("invalid option %q: want key=value", item)
+		}
+		if seen[key] {
+			return fmt.Errorf("option %s given twice", key)
+		}
+		seen[key] = true
+		switch key {
+		case "min_anchor", "max_mismatch":
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 {
+				return fmt.Errorf("invalid %s %q: want an integer >= 0", key, val)
+			}
+			if key == "min_anchor" {
+				region.MinAnchor = n
+			} else {
+				region.MaxMismatch = &n
+			}
+		case "inclusion":
+			for _, j := range strings.Split(val, ",") {
+				d, a, ok := strings.Cut(strings.TrimSpace(j), ">")
+				donor, err1 := strconv.Atoi(d)
+				acceptor, err2 := strconv.Atoi(a)
+				if !ok || err1 != nil || err2 != nil || donor < 1 || acceptor <= donor+1 {
+					return fmt.Errorf("invalid inclusion junction %q: want donor>acceptor, 1-based, acceptor > donor+1", j)
+				}
+				region.Inclusion = append(region.Inclusion, InclusionJunction{Donor: donor, Acceptor: acceptor})
+			}
+		default:
+			return fmt.Errorf("unknown option %q: want min_anchor, max_mismatch or inclusion", key)
+		}
 	}
 	return nil
 }

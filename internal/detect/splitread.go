@@ -18,6 +18,7 @@ type saSegment struct {
 	rname      string
 	reverse    bool
 	start, end int // reference coordinates, 0-based half-open
+	nm         int // mismatches (NM), -1 if unknown
 }
 
 // MatchesSplitRead reports whether rec supports region's skip junction via
@@ -37,24 +38,25 @@ func MatchesSplitRead(rec *sam.Record, region bedio.Region, tolerance int) bool 
 }
 
 // splitReadJunction is MatchesSplitRead, also returning the reconstructed
-// junction.
-func splitReadJunction(rec *sam.Record, region bedio.Region, tolerance int) (Junction, bool) {
+// junction with its anchors (each segment's reference span) and
+// mismatches (the two segments' NM summed; -1 if either is unknown).
+func splitReadJunction(rec *sam.Record, region bedio.Region, tolerance int) (matchInfo, bool) {
 	if !isSoftClipped(rec) {
-		return Junction{}, false
+		return matchInfo{}, false
 	}
 
 	aux, ok := rec.Tag(saTagName)
 	if !ok {
-		return Junction{}, false
+		return matchInfo{}, false
 	}
 	raw, ok := aux.Value().(string)
 	if !ok {
-		return Junction{}, false
+		return matchInfo{}, false
 	}
 
 	saSegs, err := parseSA(raw)
 	if err != nil || len(saSegs) == 0 {
-		return Junction{}, false
+		return matchInfo{}, false
 	}
 
 	primary := saSegment{
@@ -62,6 +64,7 @@ func splitReadJunction(rec *sam.Record, region bedio.Region, tolerance int) (Jun
 		reverse: rec.Flags&sam.Reverse != 0,
 		start:   rec.Start(),
 		end:     rec.End(),
+		nm:      mismatches(rec),
 	}
 	segments := make([]saSegment, 0, len(saSegs)+1)
 	segments = append(segments, primary)
@@ -74,11 +77,21 @@ func splitReadJunction(rec *sam.Record, region bedio.Region, tolerance int) (Jun
 	for i, upstream := range segments {
 		for j, downstream := range segments {
 			if i != j && region.Supports(upstream.end, downstream.start, tolerance) {
-				return junctionFromIntron(region.Chrom, upstream.end, downstream.start), true
+				nm := upstream.nm + downstream.nm
+				if upstream.nm < 0 || downstream.nm < 0 {
+					nm = -1
+				}
+				return matchInfo{
+					junction:    junctionFromIntron(region.Chrom, upstream.end, downstream.start),
+					method:      MethodSplitRead,
+					leftAnchor:  upstream.end - upstream.start,
+					rightAnchor: downstream.end - downstream.start,
+					mismatches:  nm,
+				}, true
 			}
 		}
 	}
-	return Junction{}, false
+	return matchInfo{}, false
 }
 
 func isSoftClipped(rec *sam.Record) bool {
@@ -122,12 +135,17 @@ func parseSA(raw string) ([]saSegment, error) {
 			return nil, fmt.Errorf("detect: invalid SA cigar %q: %w", fields[3], err)
 		}
 		refLen, _ := cigar.Lengths()
+		nm, err := strconv.Atoi(fields[5])
+		if err != nil {
+			nm = -1
+		}
 
 		segs = append(segs, saSegment{
 			rname:   fields[0],
 			reverse: fields[2] == "-",
 			start:   pos - 1,
 			end:     pos - 1 + refLen,
+			nm:      nm,
 		})
 	}
 	return segs, nil

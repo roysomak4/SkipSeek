@@ -134,7 +134,12 @@ func TestSplitReadJunction(t *testing.T) {
 	if !ok {
 		t.Fatal("splitReadJunction() matched = false, want true")
 	}
-	if want := (Junction{Chrom: "chr7", Donor: 100, Acceptor: 204}); j != want {
-		t.Errorf("junction = %+v, want %+v", j, want)
+	if want := (Junction{Chrom: "chr7", Donor: 100, Acceptor: 204}); j.junction != want {
+		t.Errorf("junction = %+v, want %+v", j.junction, want)
+	}
+	// Anchors are each segment's reference span; the primary has no NM tag,
+	// so the summed mismatches are unknown.
+	if j.method != MethodSplitRead || j.leftAnchor != 50 || j.rightAnchor != 50 || j.mismatches != -1 {
+		t.Errorf("match = %+v, want splitread, anchors 50/50, mismatches -1", j)
 	}
 }

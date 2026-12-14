@@ -397,8 +397,8 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 	for _, line := range strings.Split(strings.TrimSpace(string(junctions)), "\n")[2:] {
 		rows = append(rows, strings.Join(strings.Fields(line), ","))
 	}
-	if len(rows) != 1 || rows[0] != "MET_ex14,MET,chr7,116771654,116774881,Y,6,6" {
-		t.Errorf("junction rows = %v, want the single canonical MET junction", rows)
+	if len(rows) != 1 || rows[0] != "MET_ex14,MET,chr7,116771654,116774881,Y,6,6,6" {
+		t.Errorf("junction rows = %v, want the single canonical MET junction, all 6 reads passing MET's read rule (20/10 bp anchors, no NM tag)", rows)
 	}
 
 	// The reads file lists the records behind that junction, in the BAM's

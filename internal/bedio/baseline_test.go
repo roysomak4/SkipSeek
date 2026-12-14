@@ -49,6 +49,23 @@ func TestBaselineGRCh38(t *testing.T) {
 		if r.CallByJunction != (r.Biomarker == "CTNNB1_ex3_skip") {
 			t.Errorf("%s CallByJunction = %v, want true only for CTNNB1", r.Biomarker, r.CallByJunction)
 		}
+		isMET := r.Biomarker == "MET_ex14"
+		if r.HasReadFilter() != isMET {
+			t.Errorf("%s HasReadFilter = %v, want true only for MET", r.Biomarker, r.HasReadFilter())
+		}
+		if isMET {
+			// Exon 13 -> 14 and exon 14 -> 15 (exon 14 = 116771849-116771989,
+			// 141 bp), sharing the skip junction's donor and acceptor.
+			want := []InclusionJunction{{Donor: 116771654, Acceptor: 116771849}, {Donor: 116771989, Acceptor: 116774881}}
+			if r.MinAnchor != 10 || r.MaxMismatch == nil || *r.MaxMismatch != 3 ||
+				len(r.Inclusion) != 2 || r.Inclusion[0] != want[0] || r.Inclusion[1] != want[1] {
+				t.Errorf("MET options = anchor %d, mismatch %v, inclusion %+v", r.MinAnchor, r.MaxMismatch, r.Inclusion)
+			}
+			if r.Inclusion[0].Donor != r.Start || r.Inclusion[1].Acceptor != r.End+1 ||
+				r.Inclusion[1].Donor-r.Inclusion[0].Acceptor+1 != 141 {
+				t.Errorf("MET inclusion junctions don't frame the 141 bp exon 14 between the skip junction's ends")
+			}
+		}
 	}
 
 	for _, r := range regions {

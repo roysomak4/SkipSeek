@@ -9,6 +9,7 @@ import (
 
 	"github.com/biogo/hts/sam"
 
+	"github.com/roysomak4/SkipSeek/internal/bedio"
 	"github.com/roysomak4/SkipSeek/internal/detect"
 )
 
@@ -80,7 +81,7 @@ func TestWriteTSVAndJSON(t *testing.T) {
 		t.Errorf("tsv missing expected header: %s", tsv)
 	}
 	if lines := strings.Split(tsv, "\n"); len(lines) < 2 ||
-		strings.Join(strings.Fields(lines[1]), ",") != "biomarker,gene,non_dedup_reads,dedup_reads,detected,call_basis,call_reads,threshold,review" {
+		strings.Join(strings.Fields(lines[1]), ",") != "biomarker,gene,non_dedup_reads,dedup_reads,detected,call_basis,call_reads,threshold,review,pass_reads,inclusion_reads,skip_pct" {
 		t.Errorf("tsv header = %q", lines[1])
 	}
 	if !strings.Contains(tsv, "METex14") || !strings.Contains(tsv, "Y") {
@@ -168,13 +169,13 @@ func TestWriteJunctionReports(t *testing.T) {
 	if len(lines) != 4 { // build comment, header, 2 junction rows
 		t.Fatalf("got %d lines, want 4:\n%s", len(lines), raw)
 	}
-	if got := strings.Fields(lines[1]); strings.Join(got, ",") != "biomarker,gene,chrom,donor,acceptor,canonical,non_dedup_reads,dedup_reads" {
+	if got := strings.Fields(lines[1]); strings.Join(got, ",") != "biomarker,gene,chrom,donor,acceptor,canonical,non_dedup_reads,dedup_reads,pass_reads" {
 		t.Errorf("header = %v", got)
 	}
-	if got := strings.Join(strings.Fields(lines[2]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41224954,Y,11,9" {
+	if got := strings.Join(strings.Fields(lines[2]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41224954,Y,11,9,." {
 		t.Errorf("first row = %s", got)
 	}
-	if got := strings.Join(strings.Fields(lines[3]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41225103,N,1,1" {
+	if got := strings.Join(strings.Fields(lines[3]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41225103,N,1,1,." {
 		t.Errorf("second row = %s", got)
 	}
 
@@ -250,7 +251,7 @@ func TestWriteReadsTSV(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-		if got := strings.Join(strings.Fields(lines[1]), ","); got != "biomarker,gene,donor,acceptor,read_name,chrom,pos,flag,mapq,cigar,duplicate,method" {
+		if got := strings.Join(strings.Fields(lines[1]), ","); got != "biomarker,gene,donor,acceptor,read_name,chrom,pos,flag,mapq,cigar,duplicate,method,left_anchor,right_anchor,mismatches,pass" {
 			t.Errorf("header = %q", got)
 		}
 		var out []string
@@ -297,7 +298,66 @@ func TestAggregateKeepsReadsAndReview(t *testing.T) {
 	}
 	b, _ := os.ReadFile(path)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if f := strings.Fields(lines[2]); f[4] != "N" || f[len(f)-1] != "Y" {
+	if f := strings.Fields(lines[2]); f[4] != "N" || f[8] != "Y" {
 		t.Errorf("row = %q, want detected N and review Y", lines[2])
+	}
+}
+
+func TestAggregateAndWriteSkipFraction(t *testing.T) {
+	inc := func(d, a, n int) detect.InclusionCount {
+		return detect.InclusionCount{InclusionJunction: bedio.InclusionJunction{Donor: d, Acceptor: a}, DedupReads: n}
+	}
+	in := []detect.RegionResult{
+		{Biomarker: "MET_ex14", Gene: "MET", DedupReads: 19, PassReads: 1, Filtered: true, Threshold: 5,
+			Inclusion: []detect.InclusionCount{inc(10, 20, 3000), inc(30, 40, 2000)}},
+		{Biomarker: "MET_ex14", Gene: "MET", DedupReads: 1, PassReads: 1, Filtered: true, Threshold: 5,
+			Inclusion: []detect.InclusionCount{inc(30, 40, 10)}},
+		{Biomarker: "EGFRvIII", Gene: "EGFR", DedupReads: 7, Threshold: 5},
+	}
+	out := Aggregate(in)
+	met := out[0]
+	if met.PassReads != 2 || met.CallReads != 2 || met.Detected || !met.NeedsReview() {
+		t.Errorf("MET: PassReads=%d CallReads=%d Detected=%v Review=%v, want 2/2/false/true", met.PassReads, met.CallReads, met.Detected, met.NeedsReview())
+	}
+	if len(met.Inclusion) != 2 || met.Inclusion[0].DedupReads != 3000 || met.Inclusion[1].DedupReads != 2010 {
+		t.Errorf("merged Inclusion = %+v", met.Inclusion)
+	}
+
+	dir := t.TempDir()
+	if err := WriteTSV(filepath.Join(dir, "o.tsv"), "GRCh38", out); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "o.tsv"))
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	// 2 / (2 + 2505) = 0.0798%
+	if f := strings.Fields(lines[2]); strings.Join(f[9:], ",") != "2,2505.00,0.08" {
+		t.Errorf("MET tail = %v, want pass 2, inclusion 2505.00, skip 0.08", f[9:])
+	}
+	if f := strings.Fields(lines[3]); strings.Join(f[9:], ",") != ".,.,." {
+		t.Errorf("EGFRvIII tail = %v, want all '.'", f[9:])
+	}
+
+	if err := WriteJSON(filepath.Join(dir, "o.json"), "GRCh38", out); err != nil {
+		t.Fatal(err)
+	}
+	var rep struct {
+		Biomarkers map[string]struct {
+			PassReads *int     `json:"pass_reads"`
+			SkipPct   *float64 `json:"skip_pct"`
+			Inclusion []struct {
+				DedupReads int `json:"dedup_reads"`
+			} `json:"inclusion"`
+		} `json:"biomarkers"`
+	}
+	b, _ = os.ReadFile(filepath.Join(dir, "o.json"))
+	if err := json.Unmarshal(b, &rep); err != nil {
+		t.Fatal(err)
+	}
+	m, e := rep.Biomarkers["MET_ex14"], rep.Biomarkers["EGFRvIII"]
+	if m.PassReads == nil || *m.PassReads != 2 || m.SkipPct == nil || *m.SkipPct != 0.08 || len(m.Inclusion) != 2 {
+		t.Errorf("MET json = %+v", m)
+	}
+	if e.PassReads != nil || e.SkipPct != nil || e.Inclusion != nil {
+		t.Errorf("EGFRvIII json = %+v, want nulls", e)
 	}
 }

@@ -65,6 +65,14 @@ func TestParseErrors(t *testing.T) {
 		{"must_remove without windows", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t150-160\n"},
 		{"only one window unset", "chr7\t100\t200\tname\tGENE\t5\t.\t190-210\n"},
 		{"canonical junction inside exclude_within", "chr7\t100\t200\tname\tGENE\t5\t90-210\t90-210\t150-160\t95-205\n"},
+		{"unknown option", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tmin_anchr=10\n"},
+		{"option without value", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tmin_anchor=\n"},
+		{"negative min_anchor", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tmin_anchor=-1\n"},
+		{"non-numeric max_mismatch", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tmax_mismatch=three\n"},
+		{"repeated option", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tmin_anchor=10;min_anchor=8\n"},
+		{"malformed inclusion", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tinclusion=100-150\n"},
+		{"inclusion acceptor before donor", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tinclusion=150>100\n"},
+		{"too many columns", "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\t.\textra\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -190,5 +198,53 @@ func TestParseCallBy(t *testing.T) {
 	}
 	if r := regions[3]; r.IntronStarts == nil || r.MustRemove == nil || r.ExcludeWithin != nil {
 		t.Errorf("windowed row: starts=%v must_remove=%v exclude_within=%v", r.IntronStarts, r.MustRemove, r.ExcludeWithin)
+	}
+}
+
+func TestParseOptions(t *testing.T) {
+	input := "chr7\t100\t200\tname\tGENE\t5\t.\t.\t.\t.\t.\tmin_anchor=10; max_mismatch=3 ;inclusion=100>150,170>201\n" +
+		"chr7\t100\t200\tplain\tGENE\t5\t.\t.\t.\t.\t.\t.\n"
+	regions, err := parse(strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("parse() error = %v", err)
+	}
+	r := regions[0]
+	if r.MinAnchor != 10 || r.MaxMismatch == nil || *r.MaxMismatch != 3 || !r.HasReadFilter() {
+		t.Errorf("read filter = %d/%v, want 10/3", r.MinAnchor, r.MaxMismatch)
+	}
+	want := []InclusionJunction{{Donor: 100, Acceptor: 150}, {Donor: 170, Acceptor: 201}}
+	if len(r.Inclusion) != 2 || r.Inclusion[0] != want[0] || r.Inclusion[1] != want[1] {
+		t.Errorf("Inclusion = %+v, want %+v", r.Inclusion, want)
+	}
+	// The query must reach every inclusion junction: intron [170, 200).
+	if beg, end := r.QuerySpan(); beg != 100 || end != 200 {
+		t.Errorf("QuerySpan = %d-%d, want 100-200", beg, end)
+	}
+	if p := regions[1]; p.HasReadFilter() || p.Inclusion != nil {
+		t.Errorf("'.' options: filter=%v inclusion=%v, want none", p.HasReadFilter(), p.Inclusion)
+	}
+}
+
+func TestPassesReadFilter(t *testing.T) {
+	three := 3
+	r := Region{MinAnchor: 10, MaxMismatch: &three}
+	tests := []struct {
+		left, right, nm int
+		want            bool
+	}{
+		{10, 140, 0, true},
+		{4, 140, 0, false},  // short exon 13 side
+		{140, 9, 0, false},  // short exon 15 side
+		{20, 130, 3, true},  // at the mismatch limit
+		{20, 130, 6, false}, // over it
+		{20, 130, -1, true}, // no NM tag: the mismatch limit is not applied
+	}
+	for _, tt := range tests {
+		if got := r.PassesReadFilter(tt.left, tt.right, tt.nm); got != tt.want {
+			t.Errorf("PassesReadFilter(%d, %d, %d) = %v, want %v", tt.left, tt.right, tt.nm, got, tt.want)
+		}
+	}
+	if !(Region{}).PassesReadFilter(1, 1, 50) {
+		t.Error("a region without a read rule must pass every read")
 	}
 }
