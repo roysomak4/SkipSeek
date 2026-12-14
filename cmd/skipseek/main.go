@@ -142,9 +142,10 @@ func checkDuplicatesMarked(cfg config.Config) {
 }
 
 // scanRegions queries and tallies every region using up to cfg.Threads
-// concurrent workers. Each worker opens its own bamscan.Scanner (its own
-// file handle) rather than sharing one, since region count is small but
-// each region's indexed query is independent.
+// concurrent workers. The BAI index is loaded once and shared; each worker
+// opens its own bamscan.Scanner (its own file handle), since bam.Reader
+// seeks can't be shared across goroutines. Records stream straight into
+// the region's detect.Tallier rather than being collected first.
 func scanRegions(cfg config.Config, regions []bedio.Region) ([]detect.RegionResult, error) {
 	results := make([]detect.RegionResult, len(regions))
 
@@ -172,12 +173,17 @@ func scanRegions(cfg config.Config, regions []bedio.Region) ([]detect.RegionResu
 
 	opts := detect.Options{JunctionTolerance: cfg.JunctionTolerance}
 
+	idx, err := bamscan.LoadIndex(cfg.BamPath)
+	if err != nil {
+		return nil, err
+	}
+
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 
-			scanner, err := bamscan.Open(cfg.BamPath, cfg.MapQCutoff, cfg.Padding)
+			scanner, err := bamscan.OpenWithIndex(cfg.BamPath, idx, cfg.MapQCutoff, cfg.Padding)
 			if err != nil {
 				recordErr(err)
 				return
@@ -186,12 +192,12 @@ func scanRegions(cfg config.Config, regions []bedio.Region) ([]detect.RegionResu
 
 			for i := range jobs {
 				region := regions[i]
-				records, err := scanner.Query(region)
-				if err != nil {
+				tallier := detect.NewTallier(region, opts)
+				if err := scanner.Scan(region, tallier.Add); err != nil {
 					recordErr(fmt.Errorf("region %s: %w", region.Biomarker, err))
 					continue
 				}
-				results[i] = detect.Tally(region, records, opts)
+				results[i] = tallier.Result()
 			}
 		}()
 	}

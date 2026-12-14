@@ -1,9 +1,11 @@
 package bamscan_test
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/biogo/hts/bam"
@@ -241,4 +243,79 @@ func TestDuplicatesMarked(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSharedIndexConcurrentScans runs Scan from several Scanners sharing one
+// Index at once (run with -race to check the sharing) and checks each sees
+// what Query sees.
+func TestSharedIndexConcurrentScans(t *testing.T) {
+	ref, err := sam.NewReference("chr7", "", "", 1_000_000, nil, nil)
+	if err != nil {
+		t.Fatalf("sam.NewReference() error = %v", err)
+	}
+	header := newHeader(t, ref)
+	m := func(n int) sam.CigarOp { return sam.NewCigarOp(sam.CigarMatch, n) }
+	var recs []*sam.Record
+	for i, pos := range []int{100, 110, 120, 200_000, 200_010, 400_000} {
+		recs = append(recs, mustRecord(t, fmt.Sprintf("r%d", i), ref, pos, 60, 0, []sam.CigarOp{m(50)}))
+	}
+	bamPath := buildBAM(t, t.TempDir(), header, recs)
+
+	idx, err := bamscan.LoadIndex(bamPath)
+	if err != nil {
+		t.Fatalf("LoadIndex() error = %v", err)
+	}
+	regions := []bedio.Region{
+		{Chrom: "chr7", Start: 100, End: 200},
+		{Chrom: "chr7", Start: 200_000, End: 200_100},
+		{Chrom: "chr7", Start: 400_000, End: 400_100},
+		{Chrom: "chr7", Start: 700_000, End: 700_100},
+	}
+
+	ref0, err := bamscan.Open(bamPath, 0, 50)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer ref0.Close()
+	want := make([]int, len(regions))
+	for i, r := range regions {
+		got, err := ref0.Query(r)
+		if err != nil {
+			t.Fatalf("Query() error = %v", err)
+		}
+		want[i] = len(got)
+	}
+
+	// Open every Scanner first, then release them together, so their first
+	// queries overlap.
+	scanners := make([]*bamscan.Scanner, 4)
+	for w := range scanners {
+		s, err := bamscan.OpenWithIndex(bamPath, idx, 0, 50)
+		if err != nil {
+			t.Fatalf("OpenWithIndex() error = %v", err)
+		}
+		defer s.Close()
+		scanners[w] = s
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, s := range scanners {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			for i, r := range regions {
+				n := 0
+				if err := s.Scan(r, func(*sam.Record) { n++ }); err != nil {
+					t.Errorf("Scan() error = %v", err)
+					return
+				}
+				if n != want[i] {
+					t.Errorf("region %d: Scan saw %d records, Query %d", i, n, want[i])
+				}
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
 }

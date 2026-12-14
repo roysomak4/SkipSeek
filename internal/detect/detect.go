@@ -202,10 +202,22 @@ func match(rec *sam.Record, region bedio.Region, opts Options) (Junction, string
 
 // Tally scans records (already filtered by bamscan to primary, mapped,
 // MAPQ-passing alignments) and produces the read-support counts and
-// detected call for region.
+// detected call for region. It is a Tallier fed every record; use a
+// Tallier directly to count records as they stream in.
+func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResult {
+	t := NewTallier(region, opts)
+	for _, rec := range records {
+		t.Add(rec)
+	}
+	return t.Result()
+}
+
+// Tallier counts one region's junction support record by record, keeping
+// only what it needs from each matching record, so a region's records
+// never have to be held in memory together.
 //
-// Matching reads are deduped by QNAME before counting so
-// a read that happens to match via more than one method, or whose mate also
+// Matching reads are deduped by QNAME before counting so a read that
+// happens to match via more than one method, or whose mate also
 // independently spans the junction, isn't double-counted. A QNAME group
 // counts toward DedupReads if at least one of its matching records isn't
 // FLAG 0x400-marked - i.e. the group has a non-duplicate representative.
@@ -213,39 +225,53 @@ func match(rec *sam.Record, region bedio.Region, opts Options) (Junction, string
 // Each QNAME group is attributed to the junction its first matching record
 // used (mates of a real skip read carry the same junction), so the
 // per-junction counts sum to the totals.
-func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResult {
-	type readState struct {
-		junction Junction
-		nonDup   bool
-	}
-	seen := make(map[string]*readState)
-	var reads []SupportRead
+type Tallier struct {
+	region bedio.Region
+	opts   Options
+	seen   map[string]*readState
+	reads  []SupportRead
+}
 
-	for _, rec := range records {
-		j, method, ok := match(rec, region, opts)
-		if !ok {
-			continue
-		}
-		st, ok := seen[rec.Name]
-		if !ok {
-			st = &readState{junction: j}
-			seen[rec.Name] = st
-		}
-		if rec.Flags&sam.Duplicate == 0 {
-			st.nonDup = true
-		}
-		reads = append(reads, SupportRead{
-			Name:     rec.Name,
-			Junction: st.junction,
-			Chrom:    refName(rec),
-			Pos:      rec.Pos + 1,
-			Flags:    rec.Flags,
-			MapQ:     rec.MapQ,
-			Cigar:    rec.Cigar.String(),
-			Method:   method,
-		})
-	}
+// readState is what a Tallier tracks per QNAME.
+type readState struct {
+	junction Junction
+	nonDup   bool
+}
 
+// NewTallier returns an empty Tallier for region.
+func NewTallier(region bedio.Region, opts Options) *Tallier {
+	return &Tallier{region: region, opts: opts, seen: make(map[string]*readState)}
+}
+
+// Add counts rec if it supports the region's junction. rec is not retained.
+func (t *Tallier) Add(rec *sam.Record) {
+	j, method, ok := match(rec, t.region, t.opts)
+	if !ok {
+		return
+	}
+	st, ok := t.seen[rec.Name]
+	if !ok {
+		st = &readState{junction: j}
+		t.seen[rec.Name] = st
+	}
+	if rec.Flags&sam.Duplicate == 0 {
+		st.nonDup = true
+	}
+	t.reads = append(t.reads, SupportRead{
+		Name:     rec.Name,
+		Junction: st.junction,
+		Chrom:    refName(rec),
+		Pos:      rec.Pos + 1,
+		Flags:    rec.Flags,
+		MapQ:     rec.MapQ,
+		Cigar:    rec.Cigar.String(),
+		Method:   method,
+	})
+}
+
+// Result returns the counts and call for every record added so far.
+func (t *Tallier) Result() RegionResult {
+	region := t.region
 	result := RegionResult{
 		Biomarker:  region.Biomarker,
 		Gene:       region.Gene,
@@ -253,11 +279,11 @@ func Tally(region bedio.Region, records []*sam.Record, opts Options) RegionResul
 		Threshold:  region.Threshold,
 
 		CallByJunction: region.CallByJunction,
-		Reads:          reads,
+		Reads:          t.reads,
 	}
 	canonical := canonicalJunction(region)
 	byJunction := make(map[Junction]*JunctionCount)
-	for _, st := range seen {
+	for _, st := range t.seen {
 		jc, ok := byJunction[st.junction]
 		if !ok {
 			jc = &JunctionCount{Junction: st.junction, Canonical: st.junction == canonical}
