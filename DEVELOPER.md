@@ -17,7 +17,7 @@ feature branch ──PR──▶ test ──make promote──▶ main ──aut
 
 ## Local setup
 
-SkipSeek is developed, tested and released for Linux and macOS only. Windows is not supported.
+SkipSeek is developed and released for Linux and macOS only. Windows is not supported. CI runs the tests on Linux amd64 only, so run `make check` on a Mac before a release.
 
 - Go 1.26 or later. `go.mod` also names the exact toolchain used by CI and releases; Go downloads it when needed.
 - [golangci-lint](https://golangci-lint.run) 2.14, the version CI uses.
@@ -109,7 +109,7 @@ Runs on every pull request into `test` and every push to `test`.
 | Job | What must hold | If it fails |
 |---|---|---|
 | `lint` | golangci-lint is clean (settings in `.golangci.yml`), code is formatted, `go.mod` is tidy, workflow files are valid | `make fmt`, `make tidy`, `make lint` |
-| `test` | All tests pass on Linux (with the race detector) and macOS | `make test`; for one system only, look for path or line-ending assumptions |
+| `test` | All tests pass on Linux amd64, with the race detector | `make test` |
 | `vulnerabilities` | No known vulnerability in the code, its dependencies or Go itself | Update the dependency, or the `toolchain` line in `go.mod`. This can start failing without a code change, when a new vulnerability is published |
 | `build` | All four binaries build, and the binary reports the number in `VERSION` | `make dist` |
 | `ci-ok` | All of the above passed. This is the check the branch rules require | Fix the job that failed |
