@@ -3,9 +3,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync"
+
+	"github.com/spf13/pflag"
 
 	"github.com/roysomak4/SkipSeek/internal/bamscan"
 	"github.com/roysomak4/SkipSeek/internal/bedio"
@@ -14,6 +17,7 @@ import (
 	"github.com/roysomak4/SkipSeek/internal/genome"
 	"github.com/roysomak4/SkipSeek/internal/logx"
 	"github.com/roysomak4/SkipSeek/internal/report"
+	"github.com/roysomak4/SkipSeek/internal/version"
 )
 
 func main() {
@@ -25,6 +29,13 @@ func main() {
 
 func run(args []string) error {
 	cfg, err := config.Parse(args)
+	if errors.Is(err, pflag.ErrHelp) {
+		return nil
+	}
+	if errors.Is(err, config.ErrVersion) {
+		_, err := fmt.Println("skipseek " + version.Long())
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -49,18 +60,19 @@ func run(args []string) error {
 	}
 
 	aggregated := report.Aggregate(results)
+	meta := report.Meta{GenomeBuild: string(cfg.GenomeBuild), Version: version.String()}
 
-	if err := report.WriteTSV(cfg.OutPrefix+".tsv", string(cfg.GenomeBuild), aggregated); err != nil {
+	if err := report.WriteTSV(cfg.OutPrefix+".tsv", meta, aggregated); err != nil {
 		return err
 	}
-	if err := report.WriteJSON(cfg.OutPrefix+".json", string(cfg.GenomeBuild), aggregated); err != nil {
+	if err := report.WriteJSON(cfg.OutPrefix+".json", meta, aggregated); err != nil {
 		return err
 	}
-	if err := report.WriteJunctionsTSV(cfg.OutPrefix+".junctions.tsv", string(cfg.GenomeBuild), aggregated); err != nil {
+	if err := report.WriteJunctionsTSV(cfg.OutPrefix+".junctions.tsv", meta, aggregated); err != nil {
 		return err
 	}
 
-	if err := report.WriteReadsTSV(cfg.OutPrefix+".reads.tsv", string(cfg.GenomeBuild), aggregated, cfg.MaxReviewReads); err != nil {
+	if err := report.WriteReadsTSV(cfg.OutPrefix+".reads.tsv", meta, aggregated, cfg.MaxReviewReads); err != nil {
 		return err
 	}
 
@@ -100,7 +112,7 @@ func regionsSource(cfg config.Config) string {
 // wrong genome build silently shifts every coordinate, and can produce
 // false positive or false negative calls without any other visible sign
 // something's off, so this is a hard stop rather than a warning a user
-// might not notice. -ignore-genome-build-mismatch downgrades it to a
+// might not notice. --ignore-genome-build-mismatch downgrades it to a
 // stderr warning instead.
 //
 // If the BAM's header can't even be read, this returns nil rather than
@@ -123,7 +135,7 @@ func checkGenomeBuild(cfg config.Config) error {
 	if cfg.IgnoreGenomeBuildMismatch {
 		return nil
 	}
-	return fmt.Errorf("genome build mismatch: %s does not appear to be aligned against %s (see warnings above); pass -ignore-genome-build-mismatch to run anyway",
+	return fmt.Errorf("genome build mismatch: %s does not appear to be aligned against %s (see warnings above); pass --ignore-genome-build-mismatch to run anyway",
 		cfg.BamPath, cfg.GenomeBuild)
 }
 

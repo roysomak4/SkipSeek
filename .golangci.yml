@@ -1,0 +1,29 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - misspell
+    - unconvert
+  settings:
+    errcheck:
+      exclude-functions:
+        # Report tables end in a bufio.Writer, which keeps the first write
+        # error and returns it from Flush (see report.writeBuffered).
+        - fmt.Fprintf(*text/tabwriter.Writer)
+        - fmt.Fprintln(*text/tabwriter.Writer)
+        # Console messages: nothing useful to do if the terminal is gone.
+        - fmt.Fprintf(os.Stderr)
+        - fmt.Fprintln(os.Stderr)
+        - fmt.Fprintln(os.Stdout)
+        # Closing something that was only read. Files that are written are
+        # closed, and checked, by report.writeFile.
+        - (*os.File).Close
+        - (*github.com/roysomak4/SkipSeek/internal/bamscan.Scanner).Close
+        - (*github.com/biogo/hts/bam.Iterator).Close
+formatters:
+  enable:
+    - gofmt
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

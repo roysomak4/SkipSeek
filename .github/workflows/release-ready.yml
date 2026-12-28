@@ -1,0 +1,20 @@
+# Runs only on test itself. main requires this check, so a commit can reach
+# main only after it was on test. Red here means "bump the version before
+# releasing", not that test is broken.
+name: Release ready
+on:
+  push:
+    branches: [test]
+permissions:
+  contents: read
+
+jobs:
+  release-ready:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release tags and history
+          persist-credentials: false
+      - run: scripts/check_release_ready.sh

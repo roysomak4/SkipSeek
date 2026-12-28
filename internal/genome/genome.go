@@ -4,7 +4,7 @@
 // This package does not carry per-biomarker breakpoint coordinates for
 // either build - those come from the BED file (internal/bedio), including
 // the built-in per-build baseline BED sets (see bedio.DefaultRegions).
-// genome's only job is bookkeeping: normalizing the -genome-build flag, and
+// genome's only job is bookkeeping: normalizing the --genome-build flag, and
 // detecting whether the input BAM was aligned against a materially
 // different assembly.
 package genome
@@ -21,7 +21,7 @@ const (
 	GRCh37 Build = "GRCh37"
 	GRCh38 Build = "GRCh38"
 
-	// Default is the genome build assumed when -genome-build isn't set.
+	// Default is the genome build assumed when --genome-build isn't set.
 	Default = GRCh38
 )
 

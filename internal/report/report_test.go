@@ -2,6 +2,9 @@ package report
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +69,7 @@ func TestWriteTSVAndJSON(t *testing.T) {
 	}
 
 	tsvPath := filepath.Join(dir, "out.tsv")
-	if err := WriteTSV(tsvPath, "GRCh38", results); err != nil {
+	if err := WriteTSV(tsvPath, testMeta, results); err != nil {
 		t.Fatalf("WriteTSV() error = %v", err)
 	}
 	tsvBytes, err := os.ReadFile(tsvPath)
@@ -81,8 +84,8 @@ func TestWriteTSVAndJSON(t *testing.T) {
 		t.Errorf("tsv missing expected header: %s", tsv)
 	}
 	if lines := strings.Split(tsv, "\n"); len(lines) < 2 ||
-		strings.Join(strings.Fields(lines[1]), ",") != "biomarker,gene,non_dedup_reads,dedup_reads,detected,call_basis,call_reads,threshold,review,pass_reads,inclusion_reads,skip_pct" {
-		t.Errorf("tsv header = %q", lines[1])
+		strings.Join(strings.Fields(lines[2]), ",") != "biomarker,gene,non_dedup_reads,dedup_reads,detected,call_basis,call_reads,threshold,review,pass_reads,inclusion_reads,skip_pct" {
+		t.Errorf("tsv header = %q", lines[2])
 	}
 	if !strings.Contains(tsv, "METex14") || !strings.Contains(tsv, "Y") {
 		t.Errorf("tsv missing detected METex14 row: %s", tsv)
@@ -92,7 +95,7 @@ func TestWriteTSVAndJSON(t *testing.T) {
 	}
 
 	jsonPath := filepath.Join(dir, "out.json")
-	if err := WriteJSON(jsonPath, "GRCh38", results); err != nil {
+	if err := WriteJSON(jsonPath, testMeta, results); err != nil {
 		t.Fatalf("WriteJSON() error = %v", err)
 	}
 	jsonBytes, err := os.ReadFile(jsonPath)
@@ -158,7 +161,7 @@ func TestWriteJunctionReports(t *testing.T) {
 	}
 
 	path := filepath.Join(dir, "out.junctions.tsv")
-	if err := WriteJunctionsTSV(path, "GRCh38", results); err != nil {
+	if err := WriteJunctionsTSV(path, testMeta, results); err != nil {
 		t.Fatalf("WriteJunctionsTSV() error = %v", err)
 	}
 	raw, err := os.ReadFile(path)
@@ -166,21 +169,21 @@ func TestWriteJunctionReports(t *testing.T) {
 		t.Fatalf("reading junctions tsv: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 4 { // build comment, header, 2 junction rows
-		t.Fatalf("got %d lines, want 4:\n%s", len(lines), raw)
+	if len(lines) != 5 { // 2 comment lines, header, 2 junction rows
+		t.Fatalf("got %d lines, want 5:\n%s", len(lines), raw)
 	}
-	if got := strings.Fields(lines[1]); strings.Join(got, ",") != "biomarker,gene,chrom,donor,acceptor,canonical,non_dedup_reads,dedup_reads,pass_reads" {
+	if got := strings.Fields(lines[2]); strings.Join(got, ",") != "biomarker,gene,chrom,donor,acceptor,canonical,non_dedup_reads,dedup_reads,pass_reads" {
 		t.Errorf("header = %v", got)
 	}
-	if got := strings.Join(strings.Fields(lines[2]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41224954,Y,11,9,." {
+	if got := strings.Join(strings.Fields(lines[3]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41224954,Y,11,9,." {
 		t.Errorf("first row = %s", got)
 	}
-	if got := strings.Join(strings.Fields(lines[3]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41225103,N,1,1,." {
+	if got := strings.Join(strings.Fields(lines[4]), ","); got != "CTNNB1ex3,CTNNB1,chr3,41224081,41225103,N,1,1,." {
 		t.Errorf("second row = %s", got)
 	}
 
 	jsonPath := filepath.Join(dir, "out.json")
-	if err := WriteJSON(jsonPath, "GRCh38", results); err != nil {
+	if err := WriteJSON(jsonPath, testMeta, results); err != nil {
 		t.Fatalf("WriteJSON() error = %v", err)
 	}
 	jsonBytes, err := os.ReadFile(jsonPath)
@@ -243,7 +246,7 @@ func TestWriteReadsTSV(t *testing.T) {
 
 	rows := func(max int) []string {
 		path := filepath.Join(t.TempDir(), "out.reads.tsv")
-		if err := WriteReadsTSV(path, "GRCh38", results, max); err != nil {
+		if err := WriteReadsTSV(path, testMeta, results, max); err != nil {
 			t.Fatalf("WriteReadsTSV() error = %v", err)
 		}
 		b, err := os.ReadFile(path)
@@ -251,11 +254,11 @@ func TestWriteReadsTSV(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-		if got := strings.Join(strings.Fields(lines[1]), ","); got != "biomarker,gene,donor,acceptor,read_name,chrom,pos,flag,mapq,cigar,duplicate,method,left_anchor,right_anchor,mismatches,pass" {
+		if got := strings.Join(strings.Fields(lines[2]), ","); got != "biomarker,gene,donor,acceptor,read_name,chrom,pos,flag,mapq,cigar,duplicate,method,left_anchor,right_anchor,mismatches,pass" {
 			t.Errorf("header = %q", got)
 		}
 		var out []string
-		for _, l := range lines[2:] {
+		for _, l := range lines[3:] {
 			f := strings.Fields(l)
 			out = append(out, f[2]+">"+f[3]+":"+f[4]+"@"+f[6]+":"+f[10])
 		}
@@ -293,13 +296,13 @@ func TestAggregateKeepsReadsAndReview(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "out.tsv")
-	if err := WriteTSV(path, "GRCh38", out); err != nil {
+	if err := WriteTSV(path, testMeta, out); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(path)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if f := strings.Fields(lines[2]); f[4] != "N" || f[8] != "Y" {
-		t.Errorf("row = %q, want detected N and review Y", lines[2])
+	if f := strings.Fields(lines[3]); f[4] != "N" || f[8] != "Y" {
+		t.Errorf("row = %q, want detected N and review Y", lines[3])
 	}
 }
 
@@ -324,20 +327,20 @@ func TestAggregateAndWriteSkipFraction(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if err := WriteTSV(filepath.Join(dir, "o.tsv"), "GRCh38", out); err != nil {
+	if err := WriteTSV(filepath.Join(dir, "o.tsv"), testMeta, out); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "o.tsv"))
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	// 2 / (2 + 2505) = 0.0798%
-	if f := strings.Fields(lines[2]); strings.Join(f[9:], ",") != "2,2505.00,0.08" {
+	if f := strings.Fields(lines[3]); strings.Join(f[9:], ",") != "2,2505.00,0.08" {
 		t.Errorf("MET tail = %v, want pass 2, inclusion 2505.00, skip 0.08", f[9:])
 	}
-	if f := strings.Fields(lines[3]); strings.Join(f[9:], ",") != ".,.,." {
+	if f := strings.Fields(lines[4]); strings.Join(f[9:], ",") != ".,.,." {
 		t.Errorf("EGFRvIII tail = %v, want all '.'", f[9:])
 	}
 
-	if err := WriteJSON(filepath.Join(dir, "o.json"), "GRCh38", out); err != nil {
+	if err := WriteJSON(filepath.Join(dir, "o.json"), testMeta, out); err != nil {
 		t.Fatal(err)
 	}
 	var rep struct {
@@ -359,5 +362,58 @@ func TestAggregateAndWriteSkipFraction(t *testing.T) {
 	}
 	if e.PassReads != nil || e.SkipPct != nil || e.Inclusion != nil {
 		t.Errorf("EGFRvIII json = %+v, want nulls", e)
+	}
+}
+
+// testMeta is the run information used throughout these tests.
+var testMeta = Meta{GenomeBuild: "GRCh38", Version: "1.2.3"}
+
+func TestReportsRecordVersion(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "r")
+	for name, write := range map[string]func(string) error{
+		"tsv":       func(p string) error { return WriteTSV(p, testMeta, nil) },
+		"junctions": func(p string) error { return WriteJunctionsTSV(p, testMeta, nil) },
+		"reads":     func(p string) error { return WriteReadsTSV(p, testMeta, nil, 0) },
+		"json":      func(p string) error { return WriteJSON(p, testMeta, nil) },
+	} {
+		if err := write(p); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "#genome_build: GRCh38\n#skipseek_version: 1.2.3\nbiomarker"
+		if name == "json" {
+			want = `"skipseek_version": "1.2.3"`
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s = %q, want it to contain %q", name, b, want)
+		}
+	}
+}
+
+// failOnce fails its first write and accepts the rest, like a share that
+// drops out briefly.
+type failOnce struct{ failed bool }
+
+func (f *failOnce) Write(p []byte) (int, error) {
+	if !f.failed {
+		f.failed = true
+		return 0, errors.New("disk full")
+	}
+	return len(p), nil
+}
+
+func TestWriteErrorsAreReported(t *testing.T) {
+	err := writeBuffered(&failOnce{}, func(w io.Writer) error {
+		for range 10000 {
+			_, _ = fmt.Fprintln(w, "a row whose write error is ignored")
+		}
+		return nil
+	})
+	if err == nil {
+		t.Error("writeBuffered() = nil after a failed write, want an error")
 	}
 }

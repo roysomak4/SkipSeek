@@ -1,0 +1,66 @@
+# A push to main builds the binaries and drafts the release. Publishing the
+# draft on GitHub, by hand, creates the vX.Y.Z tag.
+name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the draft release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # release tags and history
+          persist-credentials: false
+      - name: is this version already released?
+        id: version
+        run: |
+          scripts/check_release_ready.sh
+          version=$(cat internal/version/VERSION)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$version" = "$(scripts/last_release.sh)" ]; then
+            echo "v$version is already released; nothing to do" >> "$GITHUB_STEP_SUMMARY"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.version.outputs.new == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false # build releases from scratch
+      - name: test and build
+        if: steps.version.outputs.new == 'true'
+        run: make release
+      - name: binary reports the released version
+        if: steps.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          got=$(./dist/skipseek-linux-amd64 --version)
+          echo "$got"
+          [ "$got" = "skipseek $VERSION (commit ${GITHUB_SHA:0:7})" ]
+      - name: draft the release
+        if: steps.version.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
+            # Keep the notes, which may have been edited; refresh the rest.
+            gh release edit "$TAG" --draft --target "$GITHUB_SHA"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            scripts/release_notes.sh > notes.md
+            gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "SkipSeek $TAG" --notes-file notes.md
+          fi
+          echo "Draft $TAG is ready to review: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"

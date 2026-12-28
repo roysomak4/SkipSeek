@@ -69,7 +69,7 @@ func (x *Index) chunks(ref *sam.Reference, beg, end int) ([]bgzf.Chunk, error) {
 //
 // A Scanner is not safe for concurrent use: the underlying bam.Reader seeks
 // on every query. Callers that want to scan regions concurrently should open
-// one Scanner per goroutine (see internal/config's -threads flag), all
+// one Scanner per goroutine (see internal/config's --threads flag), all
 // sharing one Index, rather than share one Scanner.
 type Scanner struct {
 	f          *os.File
