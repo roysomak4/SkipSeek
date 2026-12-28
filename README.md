@@ -113,13 +113,13 @@ The built-in GRCh38 baseline:
 
 ```
 chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41225572	41224021-41225572	41224609-41224647	41224526-41224753	junction
-chr7	55019365	55155829	EGFRvIII	EGFR	5
+chr7	55019365	55155829	EGFRvIII	EGFR	5	.	.	.	.	.	inclusion=55019365>55142286
 chr7	116771654	116774880	MET_ex14	MET	5	.	.	.	.	.	min_anchor=10;max_mismatch=3;inclusion=116771654>116771849,116771989>116774881
 ```
 
 - **CTNNB1 exon 3** — canonical exon 2 → exon 4 junction, but exon 3 loss takes several shapes: exon 2 (or intron 2) joined to exon 4 or 5, exon 2 joined to the middle of exon 3, or early exon 3 joined to the middle of exon 4. What they share is the loss of the GSK3β degron, codons 33–45 (c.97–135, `must_remove`). So any junction with both ends between the start of exon 2 and the edge of exon 5 counts if it removes part of the degron, unless the deletion is confined to exon 3 (`exclude_within`): an in-exon deletion is not exon 3 skipping. Normal splicing (exon 2 → 3, exon 3 → 4) never removes degron bases. The call uses the strongest single junction, at 5 dedup reads.
-- **EGFRvIII** — exon 1 → exon 8.
-- **MET exon 14** — exon 13 → exon 15. Skip reads need at least 10 aligned bases on each exon and at most 3 mismatches. In tumors with high MET expression the skip read count otherwise rises with expression: the aligner places spurious reads on this junction, mostly reads that start in exon 15 with a few bases of non-genomic sequence in front, of which the last 4 happen to match the end of exon 13. Real skip reads are anchored well into both exons. The inclusion junctions exon 13 → 14 and exon 14 → 15 give `skip_pct`: background skipping sits well under 1% of MET transcripts, while a tumor with MET exon 14 skipping shows a substantial share.
+- **EGFRvIII** — exon 1 → exon 8. The inclusion junction exon 1 → 2 measures normally spliced EGFR. It gives `skip_pct` and shows whether EGFR was expressed well enough for a negative result to be meaningful; it does not affect the call.
+- **MET exon 14** — exon 13 → exon 15. Skip reads need at least 10 aligned bases on each exon and at most 3 mismatches. In tumors with high MET expression the skip read count otherwise rises with expression: the aligner places spurious reads on this junction, mostly reads that start in exon 15 with a few bases of non-genomic sequence in front, of which the last 4 happen to match the end of exon 13. Real skip reads are anchored well into both exons. The inclusion junctions exon 13 → 14 and exon 14 → 15 give `skip_pct`: background skipping sits well under 1% of MET transcripts, while a tumor with MET exon 14 skipping usually shows a substantial share. A low `skip_pct` does not rule out real skipping, though: in a MET-amplified tumor, abundant normally spliced transcripts can dilute it to a few percent. The call therefore rests on `pass_reads`, not on `skip_pct`.
 
 Chromosome names match with or without a `chr` prefix, so the baseline works with both UCSC- and Ensembl-named BAMs.
 
@@ -133,7 +133,7 @@ Multiple rows may share the same `name` — their read counts are summed into a 
 #genome_build: GRCh38
 biomarker        gene    non_dedup_reads  dedup_reads  detected  call_basis  call_reads  threshold  review  pass_reads  inclusion_reads  skip_pct
 MET_ex14         MET     42               38           Y         total       34          5          N       34          3.50             90.67
-EGFRvIII         EGFR    3                2            N         total       2           5          Y       .           .                .
+EGFRvIII         EGFR    3                2            N         total       2           5          Y       .           412.00           0.48
 CTNNB1_ex3_skip  CTNNB1  0                0            N         junction    0           5          N       .           .                .
 ```
 
@@ -178,7 +178,7 @@ EGFRvIII   EGFR  55019365   55155830   READ:1:1101:1000:2000 7      55155830   8
       "dedup_reads": 38,
       "detected": true,
       "call_basis": "total",
-      "call_reads": 38,
+      "call_reads": 34,
       "threshold": 5,
       "review": false,
       "junctions": [

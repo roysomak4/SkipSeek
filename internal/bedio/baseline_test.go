@@ -69,6 +69,19 @@ func TestBaselineGRCh38(t *testing.T) {
 	}
 
 	for _, r := range regions {
+		if r.Biomarker != "EGFRvIII" {
+			continue
+		}
+		// Exon 1 -> 2, sharing the skip junction's donor.
+		want := InclusionJunction{Donor: 55019365, Acceptor: 55142286}
+		if len(r.Inclusion) != 1 || r.Inclusion[0] != want {
+			t.Errorf("EGFRvIII inclusion = %+v, want [%+v]", r.Inclusion, want)
+		} else if r.Inclusion[0].Donor != r.Start || r.Inclusion[0].Acceptor > r.End {
+			t.Errorf("EGFRvIII inclusion junction doesn't start at the skip donor and end inside the skipped sequence")
+		}
+	}
+
+	for _, r := range regions {
 		wantWindows := r.Biomarker == "CTNNB1_ex3_skip"
 		if (r.IntronStarts != nil) != wantWindows || (r.IntronEnds != nil) != wantWindows {
 			t.Errorf("%s windows = %v/%v, want windows only for CTNNB1", r.Biomarker, r.IntronStarts, r.IntronEnds)
