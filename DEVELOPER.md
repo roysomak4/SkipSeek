@@ -17,8 +17,11 @@ feature branch ──PR──▶ test ──make promote──▶ main ──aut
 
 ## Local setup
 
+SkipSeek is developed, tested and released for Linux and macOS only. Windows is not supported.
+
 - Go 1.26 or later. `go.mod` also names the exact toolchain used by CI and releases; Go downloads it when needed.
 - [golangci-lint](https://golangci-lint.run) 2.14, the version CI uses.
+- [GitHub CLI](https://cli.github.com) (`gh`), for the pull request commands below. Install a current version from its site: the 2.45 packaged with Ubuntu 24.04 fails on some of them with a "Projects (classic)" error. Run `gh auth login` once. If you use a token in `GH_TOKEN` instead, it needs the `repo`, `workflow` and `read:org` scopes.
 - `make help` lists every target. The main ones:
 
 | Command | What it does |
@@ -27,7 +30,7 @@ feature branch ──PR──▶ test ──make promote──▶ main ──aut
 | `make test` | Run the tests |
 | `make fmt` | Format the code |
 | `make check` | Lint, vulnerability scan, `go.mod` check and tests with the race detector. Run before opening a pull request |
-| `make dist` | Build all six release platforms into `dist/` |
+| `make dist` | Build all four release platforms into `dist/` |
 | `make bump-patch`, `bump-minor`, `bump-major` | Set the next version |
 | `make promote` | Release what is on `test` |
 
@@ -36,9 +39,66 @@ feature branch ──PR──▶ test ──make promote──▶ main ──aut
 1. Branch from `test`.
 2. Make the change with a test for it, and run `make check`.
 3. Start the commit subject with `feat:`, `fix:` or `perf:` where one fits. The release notes are grouped by these.
-4. Open a pull request against `test` and merge it when the checks are green.
+4. Open a pull request against `test` and merge it when the checks are green. The commands are [below](#pull-requests-from-the-command-line).
 
 **No patient data, ever:** no real BAMs, read names, sample names or results from real samples in code, tests, issues, pull requests or release notes. Tests build small synthetic BAMs in code. If you have real samples to validate against, compare the old and new results on your own machine before releasing.
+
+## Pull requests from the command line
+
+Without a number, most of these act on the pull request of the current branch. Add a number to pick another, such as `gh pr view 12`.
+
+**Create**
+
+```sh
+git switch test && git pull                  # start from the latest test
+git switch -c my-change
+# ...edit, make check, commit...
+git push -u origin my-change
+gh pr create --base test --fill              # title and description from the commits
+```
+
+Always give `--base test`: without it the pull request goes to `main`. Use `--web` instead of `--fill` to write it in the browser, or add `--draft` if it is not ready to merge. To update the pull request, commit and `git push` again; the checks restart by themselves.
+
+**View**
+
+```sh
+gh pr list                                   # open pull requests
+gh pr status                                 # yours, and those waiting for your review
+gh pr view --comments                        # description and discussion; --web opens the browser
+gh pr diff
+gh pr checks --watch                         # follow the checks until they finish
+```
+
+**When a check fails**
+
+```sh
+gh run list --branch my-change               # find the run ID
+gh run view RUN_ID --log-failed              # output of the failed steps only
+gh run rerun RUN_ID --failed                 # retry, for a network error or similar
+```
+
+**Review someone else's**
+
+```sh
+gh pr checkout 12                            # get the branch, to run make check on it
+gh pr review 12 --approve
+gh pr review 12 --request-changes --body "What needs to change"
+gh pr comment 12 --body "A question"
+```
+
+Read the diff before checking out or running code from someone you do not know. For a new contributor, GitHub may hold the checks until a maintainer approves the run on the pull request page.
+
+**Edit, merge or close**
+
+```sh
+gh pr edit --title "New title"               # also --body, or --base test if it was opened against main
+gh pr ready                                  # draft -> ready for review
+gh pr merge --merge --delete-branch          # merge, then delete the branch
+gh pr merge --merge --delete-branch --admin  # owner only: merge your own without an approval
+gh pr close 12 --comment "Why"               # close without merging; gh pr reopen 12 undoes it
+```
+
+`--admin` skips the approval only. `ci-ok` must still pass, because that rule has no exceptions.
 
 ## Checks
 
@@ -49,9 +109,9 @@ Runs on every pull request into `test` and every push to `test`.
 | Job | What must hold | If it fails |
 |---|---|---|
 | `lint` | golangci-lint is clean (settings in `.golangci.yml`), code is formatted, `go.mod` is tidy, workflow files are valid | `make fmt`, `make tidy`, `make lint` |
-| `test` | All tests pass on Linux (with the race detector), macOS and Windows | `make test`; for one system only, look for path or line-ending assumptions |
+| `test` | All tests pass on Linux (with the race detector) and macOS | `make test`; for one system only, look for path or line-ending assumptions |
 | `vulnerabilities` | No known vulnerability in the code, its dependencies or Go itself | Update the dependency, or the `toolchain` line in `go.mod`. This can start failing without a code change, when a new vulnerability is published |
-| `build` | All six binaries build, and the binary reports the number in `VERSION` | `make dist` |
+| `build` | All four binaries build, and the binary reports the number in `VERSION` | `make dist` |
 | `ci-ok` | All of the above passed. This is the check the branch rules require | Fix the job that failed |
 
 ### Release ready (`.github/workflows/release-ready.yml`)
@@ -84,7 +144,7 @@ The next number is counted from the last release tag, not from the file, so bump
 2. **Optionally, write an introduction** in `.github/release-notes/vX.Y.Z.md`, merged the same way. It goes at the top of the notes.
 3. **Wait for `ci-ok` and `release-ready`** to be green on `test`.
 4. **Run `make promote`.** It lists the commits to be released, asks for confirmation, and moves `main` to the commit on `test`. GitHub refuses the push if the checks have not passed.
-5. **Wait for the Release workflow** (`.github/workflows/release.yml`). It tests and builds that commit, checks the version the binary reports, and drafts the release with the six binaries, `SHA256SUMS` and the notes.
+5. **Wait for the Release workflow** (`.github/workflows/release.yml`). It tests and builds that commit, checks the version the binary reports, and drafts the release with the four binaries, `SHA256SUMS` and the notes.
 6. **Review and publish** on the repository's Releases page. Edit the notes, check the version and files, then click **Publish release**. Publishing creates the `vX.Y.Z` tag.
 
 If only documentation, tests or workflows changed, no bump is needed: `make promote` updates `main` and no release is drafted.

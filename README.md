@@ -20,7 +20,7 @@ Reads are deduplicated using the standard `0x400` BAM FLAG (set upstream by `sam
 
 ## Install
 
-Download the binary for your system from the [releases page](https://github.com/roysomak4/SkipSeek/releases) (macOS, Linux and Windows, amd64 and arm64). It has no other runtime dependencies.
+Download the binary for your system from the [releases page](https://github.com/roysomak4/SkipSeek/releases) (macOS and Linux, amd64 and arm64; Windows is not supported). It has no other runtime dependencies.
 
 Or clone and build:
 
@@ -44,10 +44,10 @@ go install github.com/roysomak4/SkipSeek/cmd/skipseek@latest
 
 ### Cross-platform release builds
 
-`make dist` cross-compiles static, stripped release binaries for macOS, Linux, and Windows, on both amd64 and arm64, into `./dist/`:
+`make dist` cross-compiles static, stripped release binaries for macOS and Linux, on both amd64 and arm64, into `./dist/`:
 
 ```sh
-make dist        # all 6 platform/arch binaries: dist/skipseek-<os>-<arch>[.exe]
+make dist        # all 4 platform/arch binaries: dist/skipseek-<os>-<arch>
 make checksums   # also write dist/SHA256SUMS
 ```
 

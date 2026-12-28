@@ -18,8 +18,7 @@ GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.11.0
 .PHONY: all build test vet fmt fmt-check tidy clean dist checksums release help \
         lint vuln check bump-patch bump-minor bump-major promote \
         build-darwin-amd64 build-darwin-arm64 \
-        build-linux-amd64 build-linux-arm64 \
-        build-windows-amd64 build-windows-arm64
+        build-linux-amd64 build-linux-arm64
 
 all: build
 
@@ -75,7 +74,7 @@ tidy:
 
 ## clean: remove build artifacts
 clean:
-	rm -rf $(DIST) $(BINARY) $(BINARY).exe
+	rm -rf $(DIST) $(BINARY)
 
 ## build-darwin-amd64: cross-compile for macOS (Intel)
 build-darwin-amd64:
@@ -97,18 +96,8 @@ build-linux-arm64:
 	mkdir -p $(DIST)
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build $(BUILD_FLAGS) -o $(DIST)/$(BINARY)-linux-arm64 $(CMD)
 
-## build-windows-amd64: cross-compile for Windows (x86_64)
-build-windows-amd64:
-	mkdir -p $(DIST)
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build $(BUILD_FLAGS) -o $(DIST)/$(BINARY)-windows-amd64.exe $(CMD)
-
-## build-windows-arm64: cross-compile for Windows (ARM64)
-build-windows-arm64:
-	mkdir -p $(DIST)
-	GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build $(BUILD_FLAGS) -o $(DIST)/$(BINARY)-windows-arm64.exe $(CMD)
-
-## dist: cross-compile release binaries for macOS/Linux/Windows x amd64/arm64 into ./dist
-dist: build-darwin-amd64 build-darwin-arm64 build-linux-amd64 build-linux-arm64 build-windows-amd64 build-windows-arm64
+## dist: cross-compile release binaries for macOS/Linux x amd64/arm64 into ./dist
+dist: build-darwin-amd64 build-darwin-arm64 build-linux-amd64 build-linux-arm64
 
 ## checksums: write dist/SHA256SUMS covering every dist/ artifact
 checksums: dist
