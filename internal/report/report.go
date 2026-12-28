@@ -3,8 +3,11 @@
 package report
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -103,6 +106,49 @@ func Aggregate(results []detect.RegionResult) []detect.RegionResult {
 	return out
 }
 
+// Meta is the run information recorded in every report.
+type Meta struct {
+	GenomeBuild string // reference genome build the BAM was scanned against
+	Version     string // SkipSeek version that wrote the report
+}
+
+// writeFile creates path and fills it with write. It fails if any part of
+// the content could not be stored, including errors that only appear on
+// close (common on network shares), so a truncated report is never taken
+// for a complete one.
+func writeFile(path string, write func(io.Writer) error) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+	if err := errors.Join(writeBuffered(f, write), f.Close()); err != nil {
+		return fmt.Errorf("report: writing %s: %w", path, err)
+	}
+	return nil
+}
+
+// writeBuffered runs write on a bufio.Writer over dst. The bufio.Writer
+// keeps the first write error and returns it from Flush, so write itself may
+// ignore the errors of individual prints.
+func writeBuffered(dst io.Writer, write func(io.Writer) error) error {
+	bw := bufio.NewWriter(dst)
+	if err := write(bw); err != nil {
+		return err
+	}
+	return bw.Flush()
+}
+
+// writeTable writes an aligned table to path: the meta comment lines, then
+// whatever rows prints.
+func writeTable(path string, meta Meta, rows func(*tabwriter.Writer)) error {
+	return writeFile(path, func(out io.Writer) error {
+		w := tabwriter.NewWriter(out, 0, 4, 1, ' ', 0)
+		fmt.Fprintf(w, "#genome_build: %s\n#skipseek_version: %s\n", meta.GenomeBuild, meta.Version)
+		rows(w)
+		return w.Flush()
+	})
+}
+
 // WriteTSV writes the fixed-column report:
 // biomarker, gene, non_dedup_reads, dedup_reads, detected (Y/N),
 // call_basis (total/junction), call_reads, threshold, review (Y/N),
@@ -116,28 +162,18 @@ func Aggregate(results []detect.RegionResult) []detect.RegionResult {
 // inclusion junctions; skip_pct the skipped isoform's percentage (see
 // detect.RegionResult.SkipPercent). Each is "." where not applicable.
 //
-// genomeBuild is recorded as a leading "#genome_build: <value>" comment
-// line, ahead of the column header.
-func WriteTSV(path, genomeBuild string, results []detect.RegionResult) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	defer f.Close()
-
-	w := tabwriter.NewWriter(f, 0, 4, 1, ' ', 0)
-	fmt.Fprintf(w, "#genome_build: %s\n", genomeBuild)
-	fmt.Fprintln(w, "biomarker\tgene\tnon_dedup_reads\tdedup_reads\tdetected\tcall_basis\tcall_reads\tthreshold\treview\tpass_reads\tinclusion_reads\tskip_pct")
-	for _, r := range results {
-		inc, pct := naFloat(r.InclusionReads()), naFloat(r.SkipPercent())
-		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n",
-			r.Biomarker, r.Gene, r.NonDedupReads, r.DedupReads, yn(r.Detected), callBasis(r), r.CallReads, r.Threshold, yn(r.NeedsReview()),
-			passCol(r.Filtered, r.PassReads), inc, pct)
-	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	return nil
+// meta is recorded as leading "#key: value" comment lines, ahead of the
+// column header.
+func WriteTSV(path string, meta Meta, results []detect.RegionResult) error {
+	return writeTable(path, meta, func(w *tabwriter.Writer) {
+		fmt.Fprintln(w, "biomarker\tgene\tnon_dedup_reads\tdedup_reads\tdetected\tcall_basis\tcall_reads\tthreshold\treview\tpass_reads\tinclusion_reads\tskip_pct")
+		for _, r := range results {
+			inc, pct := naFloat(r.InclusionReads()), naFloat(r.SkipPercent())
+			fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\t%s\t%s\n",
+				r.Biomarker, r.Gene, r.NonDedupReads, r.DedupReads, yn(r.Detected), callBasis(r), r.CallReads, r.Threshold, yn(r.NeedsReview()),
+				passCol(r.Filtered, r.PassReads), inc, pct)
+		}
+	})
 }
 
 // naFloat renders v with two decimals, or "." when !ok.
@@ -180,27 +216,17 @@ func callBasis(r detect.RegionResult) string {
 //
 // donor/acceptor are 1-based: the last retained base before the skipped
 // sequence and the first retained base after it. Biomarkers with no
-// supporting reads have no rows. genomeBuild is recorded as in WriteTSV.
-func WriteJunctionsTSV(path, genomeBuild string, results []detect.RegionResult) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	defer f.Close()
-
-	w := tabwriter.NewWriter(f, 0, 4, 1, ' ', 0)
-	fmt.Fprintf(w, "#genome_build: %s\n", genomeBuild)
-	fmt.Fprintln(w, "biomarker\tgene\tchrom\tdonor\tacceptor\tcanonical\tnon_dedup_reads\tdedup_reads\tpass_reads")
-	for _, r := range results {
-		for _, jc := range r.Junctions {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%s\t%d\t%d\t%s\n",
-				r.Biomarker, r.Gene, jc.Chrom, jc.Donor, jc.Acceptor, yn(jc.Canonical), jc.NonDedupReads, jc.DedupReads, passCol(r.Filtered, jc.PassReads))
+// supporting reads have no rows. meta is recorded as in WriteTSV.
+func WriteJunctionsTSV(path string, meta Meta, results []detect.RegionResult) error {
+	return writeTable(path, meta, func(w *tabwriter.Writer) {
+		fmt.Fprintln(w, "biomarker\tgene\tchrom\tdonor\tacceptor\tcanonical\tnon_dedup_reads\tdedup_reads\tpass_reads")
+		for _, r := range results {
+			for _, jc := range r.Junctions {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%s\t%d\t%d\t%s\n",
+					r.Biomarker, r.Gene, jc.Chrom, jc.Donor, jc.Acceptor, yn(jc.Canonical), jc.NonDedupReads, jc.DedupReads, passCol(r.Filtered, jc.PassReads))
+			}
 		}
-	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	return nil
+	})
 }
 
 // jsonEntry is one biomarker's value in the JSON report's "biomarkers" map.
@@ -244,8 +270,9 @@ type jsonJunction struct {
 
 // jsonReport is the top-level shape of the JSON report.
 type jsonReport struct {
-	GenomeBuild string               `json:"genome_build"`
-	Biomarkers  map[string]jsonEntry `json:"biomarkers"`
+	GenomeBuild     string               `json:"genome_build"`
+	SkipSeekVersion string               `json:"skipseek_version"`
+	Biomarkers      map[string]jsonEntry `json:"biomarkers"`
 }
 
 // intPtr returns &n, or nil when !ok.
@@ -265,10 +292,11 @@ func floatPtr(v float64, ok bool) *float64 {
 	return &v
 }
 
-// WriteJSON writes the report as {genome_build, biomarkers: {<name>: {...}}}.
+// WriteJSON writes the report as
+// {genome_build, skipseek_version, biomarkers: {<name>: {...}}}.
 // Each biomarker carries its "junctions" list (empty when no reads
 // support it).
-func WriteJSON(path, genomeBuild string, results []detect.RegionResult) error {
+func WriteJSON(path string, meta Meta, results []detect.RegionResult) error {
 	biomarkers := make(map[string]jsonEntry, len(results))
 	for _, r := range results {
 		junctions := make([]jsonJunction, 0, len(r.Junctions))
@@ -306,18 +334,11 @@ func WriteJSON(path, genomeBuild string, results []detect.RegionResult) error {
 		}
 	}
 
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	defer f.Close()
-
-	enc := json.NewEncoder(f)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(jsonReport{GenomeBuild: genomeBuild, Biomarkers: biomarkers}); err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	return nil
+	return writeFile(path, func(w io.Writer) error {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(jsonReport{GenomeBuild: meta.GenomeBuild, SkipSeekVersion: meta.Version, Biomarkers: biomarkers})
+	})
 }
 
 // WriteReadsTSV writes the alignment records behind each junction, for
@@ -340,47 +361,37 @@ func WriteJSON(path, genomeBuild string, results []detect.RegionResult) error {
 // records) are listed per junction; 0 lists all. Every junction below the
 // cap is listed in full, which covers all sub-threshold signals at the
 // default; the cap only trims strongly supported junctions, whose full
-// counts stay in the main and junction TSVs. genomeBuild is recorded as in
+// counts stay in the main and junction TSVs. meta is recorded as in
 // WriteTSV.
-func WriteReadsTSV(path, genomeBuild string, results []detect.RegionResult, maxPerJunction int) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	defer f.Close()
-
-	w := tabwriter.NewWriter(f, 0, 4, 1, ' ', 0)
-	fmt.Fprintf(w, "#genome_build: %s\n", genomeBuild)
-	fmt.Fprintln(w, "biomarker\tgene\tdonor\tacceptor\tread_name\tchrom\tpos\tflag\tmapq\tcigar\tduplicate\tmethod\tleft_anchor\tright_anchor\tmismatches\tpass")
-	for _, r := range results {
-		byJunction := make(map[detect.Junction]map[string][]detect.SupportRead)
-		for _, rd := range r.Reads {
-			names := byJunction[rd.Junction]
-			if names == nil {
-				names = make(map[string][]detect.SupportRead)
-				byJunction[rd.Junction] = names
+func WriteReadsTSV(path string, meta Meta, results []detect.RegionResult, maxPerJunction int) error {
+	return writeTable(path, meta, func(w *tabwriter.Writer) {
+		fmt.Fprintln(w, "biomarker\tgene\tdonor\tacceptor\tread_name\tchrom\tpos\tflag\tmapq\tcigar\tduplicate\tmethod\tleft_anchor\tright_anchor\tmismatches\tpass")
+		for _, r := range results {
+			byJunction := make(map[detect.Junction]map[string][]detect.SupportRead)
+			for _, rd := range r.Reads {
+				names := byJunction[rd.Junction]
+				if names == nil {
+					names = make(map[string][]detect.SupportRead)
+					byJunction[rd.Junction] = names
+				}
+				names[rd.Name] = append(names[rd.Name], rd)
 			}
-			names[rd.Name] = append(names[rd.Name], rd)
-		}
-		for _, jc := range r.Junctions {
-			for _, recs := range orderedReads(byJunction[jc.Junction], maxPerJunction) {
-				for _, rd := range recs {
-					nm := "."
-					if rd.Mismatches >= 0 {
-						nm = strconv.Itoa(rd.Mismatches)
+			for _, jc := range r.Junctions {
+				for _, recs := range orderedReads(byJunction[jc.Junction], maxPerJunction) {
+					for _, rd := range recs {
+						nm := "."
+						if rd.Mismatches >= 0 {
+							nm = strconv.Itoa(rd.Mismatches)
+						}
+						fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
+							r.Biomarker, r.Gene, rd.Junction.Donor, rd.Junction.Acceptor, rd.Name,
+							rd.Chrom, rd.Pos, int(rd.Flags), rd.MapQ, rd.Cigar, yn(rd.Duplicate()), rd.Method,
+							rd.LeftAnchor, rd.RightAnchor, nm, yn(rd.Pass))
 					}
-					fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
-						r.Biomarker, r.Gene, rd.Junction.Donor, rd.Junction.Acceptor, rd.Name,
-						rd.Chrom, rd.Pos, int(rd.Flags), rd.MapQ, rd.Cigar, yn(rd.Duplicate()), rd.Method,
-						rd.LeftAnchor, rd.RightAnchor, nm, yn(rd.Pass))
 				}
 			}
 		}
-	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	return nil
+	})
 }
 
 // orderedReads returns one junction's reads grouped by QNAME, each group's

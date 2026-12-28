@@ -30,7 +30,7 @@ func HasBaseline(build genome.Build) bool {
 }
 
 // Baseline returns the built-in default regions for build - the app's
-// baseline biomarker BED, used when the user doesn't supply their own -bed
+// baseline biomarker BED, used when the user doesn't supply their own --bed
 // file. It errors if no baseline exists yet for build; check HasBaseline
 // first to give a clearer error message earlier (e.g. at flag-parsing
 // time).

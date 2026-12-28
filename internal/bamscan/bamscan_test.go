@@ -1,6 +1,7 @@
 package bamscan_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -59,7 +60,7 @@ func buildBAM(t *testing.T, dir string, header *sam.Header, recs []*sam.Record) 
 	var idx bam.Index
 	for {
 		r, err := br.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -120,7 +121,7 @@ func buildTestBAM(t *testing.T, dir string, build genome.Build) string {
 	var idx bam.Index
 	for {
 		r, err := br.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -155,10 +156,10 @@ func TestRunEndToEnd(t *testing.T) {
 
 	outPrefix := filepath.Join(dir, "out")
 	err := run([]string{
-		"-bam", bamPath,
-		"-bed", bedPath,
-		"-out", outPrefix,
-		"-threads", "2",
+		"--bam", bamPath,
+		"--bed", bedPath,
+		"--out", outPrefix,
+		"--threads", "2",
 	})
 	if err != nil {
 		t.Fatalf("run() error = %v", err)
@@ -219,10 +220,10 @@ func TestRunGenomeBuildFlag(t *testing.T) {
 
 	outPrefix := filepath.Join(dir, "out")
 	err := run([]string{
-		"-bam", bamPath,
-		"-bed", bedPath,
-		"-out", outPrefix,
-		"-genome-build", "37",
+		"--bam", bamPath,
+		"--bed", bedPath,
+		"--out", outPrefix,
+		"--genome-build", "37",
 	})
 	if err != nil {
 		t.Fatalf("run() error = %v", err)
@@ -336,7 +337,7 @@ func buildBaselineShapedBAM(t *testing.T, dir string) string {
 	var idx bam.Index
 	for {
 		r, err := br.Read()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -363,8 +364,8 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 	bamPath := buildBaselineShapedBAM(t, dir)
 	outPrefix := filepath.Join(dir, "out")
 
-	// No -bed: should fall back to the built-in GRCh38 baseline.
-	err := run([]string{"-bam", bamPath, "-out", outPrefix})
+	// No --bed: should fall back to the built-in GRCh38 baseline.
+	err := run([]string{"--bam", bamPath, "--out", outPrefix})
 	if err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
@@ -394,7 +395,7 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 		t.Fatalf("reading junctions tsv: %v", err)
 	}
 	var rows []string
-	for _, line := range strings.Split(strings.TrimSpace(string(junctions)), "\n")[2:] {
+	for _, line := range strings.Split(strings.TrimSpace(string(junctions)), "\n")[3:] {
 		rows = append(rows, strings.Join(strings.Fields(line), ","))
 	}
 	if len(rows) != 1 || rows[0] != "MET_ex14,MET,chr7,116771654,116774881,Y,6,6,6" {
@@ -407,7 +408,7 @@ func TestRunUsesBaselineWhenBedOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading reads tsv: %v", err)
 	}
-	readRows := strings.Split(strings.TrimSpace(string(reads)), "\n")[2:]
+	readRows := strings.Split(strings.TrimSpace(string(reads)), "\n")[3:]
 	if len(readRows) < 6 {
 		t.Errorf("reads tsv has %d rows, want at least the 6 supporting reads:\n%s", len(readRows), reads)
 	}
@@ -429,7 +430,7 @@ func TestRunGenomeBuildMismatchIsFatal(t *testing.T) {
 	}
 	outPrefix := filepath.Join(dir, "out")
 
-	err := run([]string{"-bam", bamPath, "-bed", bedPath, "-out", outPrefix, "-genome-build", "37"})
+	err := run([]string{"--bam", bamPath, "--bed", bedPath, "--out", outPrefix, "--genome-build", "37"})
 	if err == nil {
 		t.Fatal("run() with mismatched genome build succeeded, want a fatal error")
 	}
@@ -440,13 +441,13 @@ func TestRunGenomeBuildMismatchIsFatal(t *testing.T) {
 		t.Error("expected no report to be written when the genome build check fails")
 	}
 
-	// -ignore-genome-build-mismatch should downgrade this to a warning and
+	// --ignore-genome-build-mismatch should downgrade this to a warning and
 	// let the run complete.
 	err = run([]string{
-		"-bam", bamPath, "-bed", bedPath, "-out", outPrefix,
-		"-genome-build", "37", "-ignore-genome-build-mismatch",
+		"--bam", bamPath, "--bed", bedPath, "--out", outPrefix,
+		"--genome-build", "37", "--ignore-genome-build-mismatch",
 	})
 	if err != nil {
-		t.Errorf("run() with -ignore-genome-build-mismatch error = %v, want nil", err)
+		t.Errorf("run() with --ignore-genome-build-mismatch error = %v, want nil", err)
 	}
 }
