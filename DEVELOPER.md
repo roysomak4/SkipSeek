@@ -146,6 +146,13 @@ The next number is counted from the last release tag, not from the file, so bump
 4. **Run `make promote`.** It lists the commits to be released, asks for confirmation, and moves `main` to the commit on `test`. GitHub refuses the push if the checks have not passed.
 5. **Wait for the Release workflow** (`.github/workflows/release.yml`). It tests and builds that commit, checks the version the binary reports, and drafts the release with the four binaries, `SHA256SUMS` and the notes.
 6. **Review and publish** on the repository's Releases page. Edit the notes, check the version and files, then click **Publish release**. Publishing creates the `vX.Y.Z` tag.
+7. **Update your local branches**, on each computer you use. `make promote` and publishing only change GitHub:
+
+   ```sh
+   git switch main && git pull
+   git switch test && git pull
+   git fetch --tags
+   ```
 
 If only documentation, tests or workflows changed, no bump is needed: `make promote` updates `main` and no release is drafted.
 
@@ -170,6 +177,20 @@ These are GitHub settings (Settings → Rules → Rulesets), not files in this r
 | `ci-ok` and `release-ready` must pass; no force-push or deletion | `main` | None |
 | Only the owner can update the branch | `main` | None |
 | Tags `v*` cannot be moved or deleted | release tags | None |
+
+To set them up again, for example in a fork, choose **New ruleset** on that page and create five separate rulesets. Set each to **Active**, and tick **Restrict deletions** and **Block force pushes**.
+
+| Ruleset | Target | Bypass list | Also tick |
+|---|---|---|---|
+| `test: checks` | branch `test` | empty | Require status checks to pass: `ci-ok` |
+| `test: reviewed PRs` | branch `test` | Repository admin, for pull requests only | Require a pull request before merging: 1 approval, dismiss stale approvals |
+| `main: green on test` | branch `main` | empty | Require status checks to pass: `ci-ok` and `release-ready` |
+| `main: owner only` | branch `main` | Repository admin, always | Restrict updates |
+| `release tags` | tag `v*` | empty | Restrict updates |
+
+- **Keep them separate.** A bypass covers its whole ruleset, so merging two of them would let the owner skip the checks too.
+- Choose GitHub Actions as the source of the checks. They can be selected once they have run on `test`.
+- Leave "Require branches to be up to date before merging" unticked.
 
 The rules refer to the checks by name. If you rename the `ci-ok` or `release-ready` job, change the rules too, or merging will wait forever for a check that no longer exists.
 
