@@ -1,45 +1,128 @@
 # SkipSeek
 
-A bioinformatics tool to identify exon-skipping events — MET exon 14 skipping, EGFRvIII, CTNNB1 exon 3 skipping (AR exon skipping to come) — from targeted hybrid-capture cancer RNA-seq data.
+SkipSeek finds exon-skipping events in targeted hybrid-capture cancer RNA-seq data from formalin fixed paraffin embedded (FFPE) and fresh/frozen tissue. It is primarily designed to identify ***CTNNB1* exon 3 skipping** due to complex large deletion or splicing events in *CTNNB1* gene but can also identify ***MET* exon 14 skipping**, and **EGFRvIII** alteration. Give it a sorted and, preferably deduplicated, BAM file and it reports, for each biomarker, a yes/no call and the supporting reads.
 
-For each biomarker, SkipSeek scans an indexed BAM for reads carrying the exon-skip junction, using two complementary detection methods:
+> This tool is for **Research use only.** For clinical use, the laboratory has to validate the use of this bioinformatics tool following laboratory-developed test (LDT) protocol in the context of applicable regulatory framework (federal/state/local).
 
-- **CIGAR N-gap** (primary) — a single spliced (`N`) CIGAR operation that starts at the last retained base before the skipped exon(s) and ends at the first retained base after them. Both ends must land on the junction: reads that merely span the region (through normal splicing, or through a spurious long intron) don't count.
-- **Soft-clip + `SA`-tag split-read reconstruction** (fallback) — for junctions the aligner soft-clipped instead of splicing: one aligned segment (the primary or an `SA` entry, same chromosome and strand) must end at the junction's donor and another must start at its acceptor.
+**Contents:** [Quick start](#quick-start) · [Example pipeline](#example-pipeline-from-fastq-to-result) · [Known limits](#known-limits) · [Input requirements](#input-requirements) · [Other ways to install](#other-ways-to-install) · [Command-line reference](#command-line-reference) · [How it works](#how-it-works) · [BED format](#bed-format) · [Output files](#output-files) · [Development](#development)
 
-A junction can be a single canonical junction (matched within `--junction-tolerance` bp) or, for events whose breakpoints vary from case to case such as CTNNB1 exon 3 deletions, a range of donor and acceptor positions (see [BED format](#bed-format)).
+## Quick start
 
-Reads are deduplicated using the standard `0x400` BAM FLAG (set upstream by `sambamba markdup`, Picard `MarkDuplicates` or `samtools markdup`) rather than any custom dedup logic; SkipSeek warns if the BAM header shows no duplicate-marking step. Output is a TSV and a JSON report, one row/entry per biomarker, with a `Y`/`N` detected call based on a configurable minimum dedup read-support threshold.
+You need a Linux or macOS computer and an RNA-seq BAM file aligned to GRCh38/hg38 that is **sorted, duplicate-marked and indexed**. Starting from FASTQ files? See the [example pipeline](#example-pipeline-from-fastq-to-result).
 
-## Requirements
+**1. Download.** Paste this into a terminal. It picks the right file for your computer:
 
-- [Go 1.26+](https://go.dev/dl/), only to build from source.
-- Input BAM must be:
-  - Aligned (e.g. via STAR), **sorted by coordinate, and indexed** (`.bai` alongside the `.bam`).
-  - Duplicate-**marked**, not duplicate-removed (SAM FLAG `0x400`, e.g. via `sambamba markdup` or Picard `MarkDuplicates`). Without marking, `dedup_reads` equals `non_dedup_reads`.
+```sh
+os=$(uname -s | tr 'A-Z' 'a-z')
+arch=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+curl -fL -o skipseek "https://github.com/roysomak4/SkipSeek/releases/latest/download/skipseek-$os-$arch"
+chmod +x skipseek
+```
 
-## Install
+**2. Run.**
 
-Download the binary for your system from the [releases page](https://github.com/roysomak4/SkipSeek/releases) (macOS and Linux, amd64 and arm64; Windows is not supported). It has no other runtime dependencies.
+```sh
+./skipseek --bam sample.dedup.bam --out sample
+```
 
-Or clone and build:
+If it reports that no `.bai` index was found, run `samtools index sample.dedup.bam` first.
+
+**3. Read the result** in `sample.tsv`. These are the main columns:
+
+| biomarker | detected | call_reads | threshold | review |
+|---|---|---|---|---|
+| MET_ex14 | **Y** | 34 | 5 | N |
+| EGFRvIII | N | 2 | 5 | **Y** |
+| CTNNB1_ex3_skip | N | 0 | 5 | N |
+
+- `detected` is `Y` when at least `threshold` reads support the event.
+- `review` is `Y` when there is some support, but too little to call. Look at those reads yourself in a viewer such as IGV: they are listed in `sample.reads.tsv`.
+
+[Output files](#output-files) explains every column and the other files.
+
+To run `skipseek` from any folder, move it onto your `PATH`: `sudo mv skipseek /usr/local/bin/`.
+
+## Example pipeline: from FASTQ to result
+
+```
+FASTQ ──fastp──▶ trimmed FASTQ ──STAR──▶ BAM ──samtools sort──▶ sorted BAM ──sambamba markdup──▶ duplicate-marked BAM ──▶ SkipSeek
+```
+
+You need [fastp](https://github.com/OpenGene/fastp), [STAR](https://github.com/alexdobin/STAR) (2.7.10a or later), [samtools](https://www.htslib.org), [sambamba](https://github.com/biod/sambamba) and `skipseek` on your `PATH`, a STAR index of GRCh38, and about 45 GB of memory for STAR. To build an index, see [Arriba's quickstart](https://github.com/suhrig/arriba/wiki/02-Quickstart): its `download_references.sh hg38+GENCODE38` downloads the genome and annotation and builds it.
+
+Set the first three lines, then run the rest:
+
+```sh
+sample=my_sample
+threads=8
+star_index=/path/to/STAR_index_hg38_GENCODE38
+
+# 1. Trim adapters and remove low-quality reads
+fastp --thread "$threads" --detect_adapter_for_pe \
+  --in1 "${sample}_R1.fastq.gz" --in2 "${sample}_R2.fastq.gz" \
+  --out1 "$sample.trimmed_R1.fastq.gz" --out2 "$sample.trimmed_R2.fastq.gz" \
+  --json "$sample.fastp.json" --html "$sample.fastp.html"
+
+# 2. Align with STAR, using the options Arriba recommends
+STAR --runThreadN "$threads" \
+  --genomeDir "$star_index" --genomeLoad NoSharedMemory \
+  --readFilesIn "$sample.trimmed_R1.fastq.gz" "$sample.trimmed_R2.fastq.gz" \
+  --readFilesCommand gunzip -c \
+  --outFileNamePrefix "$sample." \
+  --outSAMtype BAM Unsorted --outSAMunmapped Within \
+  --outFilterMultimapNmax 50 --peOverlapNbasesMin 10 \
+  --alignSplicedMateMapLminOverLmate 0.5 --alignSJstitchMismatchNmax 5 -1 5 5 \
+  --chimSegmentMin 10 --chimOutType WithinBAM HardClip \
+  --chimJunctionOverhangMin 10 --chimScoreDropMax 30 \
+  --chimScoreJunctionNonGTAG 0 --chimScoreSeparation 1 \
+  --chimSegmentReadGapMax 3 --chimMultimapNmax 50
+
+# 3. Sort by coordinate
+samtools sort -@ "$threads" -o "$sample.sorted.bam" "$sample.Aligned.out.bam"
+
+# 4. Mark duplicates (do not remove them), then index
+sambamba markdup -t "$threads" "$sample.sorted.bam" "$sample.dedup.bam"
+samtools index "$sample.dedup.bam"
+
+# 5. Detect exon skipping
+skipseek --bam "$sample.dedup.bam" --out "$sample"
+```
+
+- **STAR options:** these are the ones [recommended by Arriba](https://github.com/suhrig/arriba/wiki/03-Workflow), so the same alignment can also be used to find gene fusions. The `--chim...` options, with `WithinBAM`, keep split reads in the BAM, where SkipSeek can use them.
+- **Mark duplicates, don't remove them.** SkipSeek counts reads with and without duplicates, and makes its calls without them. Picard `MarkDuplicates` and `samtools markdup` work too.
+- This is a starting point. Adjust the trimming to your library preparation, and check the pipeline on samples with known results.
+
+## Known limits
+
+- EGFRvIII has so far been tested on a control sample, not on real biological samples.
+- AR exon skipping is not included yet.
+- The built-in regions are for GRCh38 only. For GRCh37, supply your own [BED file](#bed-format).
+
+## Input requirements
+
+The BAM must be:
+
+- Aligned with a splice-aware aligner (e.g. STAR), **sorted by coordinate, and indexed** (`.bai` alongside the `.bam`).
+- Duplicate-**marked**, not duplicate-removed (SAM FLAG `0x400`, e.g. via `sambamba markdup` or Picard `MarkDuplicates`). Without marking, `dedup_reads` equals `non_dedup_reads`.
+
+## Other ways to install
+
+Binaries for macOS and Linux (amd64 and arm64), with their checksums, are on the [releases page](https://github.com/roysomak4/SkipSeek/releases). They have no other runtime dependencies. Windows is not supported.
+
+The options below need [Go 1.26+](https://go.dev/dl/).
+
+**With `go install`**, which puts `skipseek` in `$GOBIN` (by default `~/go/bin`):
+
+```sh
+go install github.com/roysomak4/SkipSeek/cmd/skipseek@latest
+```
+
+**From source:**
 
 ```sh
 git clone https://github.com/roysomak4/SkipSeek.git
 cd SkipSeek
 go build -o skipseek ./cmd/skipseek
-```
-
-This produces a single `skipseek` binary. Move it onto your `$PATH` if you'd like:
-
-```sh
-mv skipseek /usr/local/bin/
-```
-
-Alternatively, install directly from source with `go install` (requires Go and a configured `$GOBIN`/`$GOPATH/bin` on your `$PATH`):
-
-```sh
-go install github.com/roysomak4/SkipSeek/cmd/skipseek@latest
 ```
 
 ### Cross-platform release builds
@@ -53,15 +136,14 @@ make checksums   # also write dist/SHA256SUMS
 
 Or build a single platform, e.g. `make build-linux-arm64`. Run `make help` for the full target list. No cross-compilers or Docker needed — Go's toolchain cross-compiles natively, and this module has no cgo dependencies.
 
-## Usage
+## Command-line reference
+
+By default SkipSeek uses its built-in **GRCh38** regions (MET, EGFR, CTNNB1). Supply your own BED to replace them entirely, or to use GRCh37 (which requires `--bed`, since no GRCh37 baseline is built in yet):
 
 ```sh
+# Built-in GRCh38 regions
 skipseek --bam sample.bam --out sample_report
-```
 
-By default this uses the app's built-in **GRCh38** baseline regions (MET, EGFR, CTNNB1) and writes `sample_report.tsv`, `sample_report.junctions.tsv`, `sample_report.reads.tsv` and `sample_report.json`. Supply your own BED to override the baseline entirely, or target GRCh37 (requires `--bed`, since no GRCh37 baseline is built in yet):
-
-```sh
 # Custom regions
 skipseek --bam sample.bam --bed my_regions.bed --out sample_report
 
@@ -69,9 +151,7 @@ skipseek --bam sample.bam --bed my_regions.bed --out sample_report
 skipseek --bam sample.bam --bed my_regions_grch37.bed --genome-build 37 --out sample_report
 ```
 
-SkipSeek checks the BAM header's chromosome lengths against the selected `--genome-build` and **hard-stops** if they don't match a known GRCh37/GRCh38 assembly — aligning against the wrong build silently shifts every coordinate and can cause false positive/negative calls. If you're confident a mismatch is a false positive (e.g. a custom/patched reference), pass `--ignore-genome-build-mismatch` to downgrade it to a warning and continue.
-
-### Flags
+### All flags
 
 | Flag | Default | Description |
 |---|---|---|
@@ -92,7 +172,22 @@ Run `skipseek --help` for the live list.
 
 Set `NO_COLOR=1` to disable colored console output (auto-disabled already when output isn't a terminal, e.g. when redirected to a file).
 
-### BED format
+### Genome build check
+
+SkipSeek checks the BAM header's chromosome lengths against the selected `--genome-build` and **hard-stops** if they don't match a known GRCh37/GRCh38 assembly — aligning against the wrong build silently shifts every coordinate and can cause false positive/negative calls. If you're confident a mismatch is a false positive (e.g. a custom/patched reference), pass `--ignore-genome-build-mismatch` to downgrade it to a warning and continue.
+
+## How it works
+
+For each biomarker, SkipSeek scans an indexed BAM for reads carrying the exon-skip junction, using two complementary detection methods:
+
+- **CIGAR N-gap** (primary) — a single spliced (`N`) CIGAR operation that starts at the last retained base before the skipped exon(s) and ends at the first retained base after them. Both ends must land on the junction: reads that merely span the region (through normal splicing, or through a spurious long intron) don't count.
+- **Soft-clip + `SA`-tag split-read reconstruction** (fallback) — for junctions the aligner soft-clipped instead of splicing: one aligned segment (the primary or an `SA` entry, same chromosome and strand) must end at the junction's donor and another must start at its acceptor.
+
+A junction can be a single canonical junction (matched within `--junction-tolerance` bp) or, for events whose breakpoints vary from case to case such as CTNNB1 exon 3 deletions, a range of donor and acceptor positions (see [BED format](#bed-format)).
+
+Reads are deduplicated using the standard `0x400` BAM FLAG (set upstream by `sambamba markdup`, Picard `MarkDuplicates` or `samtools markdup`) rather than any custom dedup logic; SkipSeek warns if the BAM header shows no duplicate-marking step. Output is a TSV and a JSON report, one row/entry per biomarker, with a `Y`/`N` detected call based on a configurable minimum dedup read-support threshold.
+
+## BED format
 
 Tab-separated, one row per exon-skip junction:
 
@@ -127,7 +222,7 @@ Chromosome names match with or without a `chr` prefix, so the baseline works wit
 
 Multiple rows may share the same `name` — their read counts are summed into a single output row.
 
-### Output
+## Output files
 
 Every report records the genome build and the SkipSeek version that wrote it: in the TSVs as lines starting with `#` above the column header, in the JSON as `genome_build` and `skipseek_version`. A version such as `1.0.0-dev+abc1234` comes from a build that is not a release.
 
