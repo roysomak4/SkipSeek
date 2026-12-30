@@ -1,10 +1,17 @@
 # SkipSeek
 
+[![CI](https://github.com/roysomak4/SkipSeek/actions/workflows/ci.yml/badge.svg?branch=test)](https://github.com/roysomak4/SkipSeek/actions/workflows/ci.yml?query=branch%3Atest)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Froysomak4%2FSkipSeek%2Fbadges%2Fcoverage.json)](https://github.com/roysomak4/SkipSeek/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/roysomak4/SkipSeek)](https://github.com/roysomak4/SkipSeek/releases/latest)
+[![Go version](https://img.shields.io/github/go-mod/go-version/roysomak4/SkipSeek)](go.mod)
+![Platforms: Linux and macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue)
+[![License: MIT](https://img.shields.io/github/license/roysomak4/SkipSeek)](LICENSE)
+
 SkipSeek finds exon-skipping events in targeted hybrid-capture cancer RNA-seq data from formalin fixed paraffin embedded (FFPE) and fresh/frozen tissue. It is primarily designed to identify ***CTNNB1* exon 3 skipping** due to complex large deletion or splicing events in *CTNNB1* gene but can also identify ***MET* exon 14 skipping**, and **EGFRvIII** alteration. Give it a sorted and, preferably deduplicated, BAM file and it reports, for each biomarker, a yes/no call and the supporting reads.
 
 > This tool is for **Research use only.** For clinical use, the laboratory has to validate the use of this bioinformatics tool following laboratory-developed test (LDT) protocol in the context of applicable regulatory framework (federal/state/local).
 
-**Contents:** [Quick start](#quick-start) · [Example pipeline](#example-pipeline-from-fastq-to-result) · [Known limits](#known-limits) · [Input requirements](#input-requirements) · [Other ways to install](#other-ways-to-install) · [Command-line reference](#command-line-reference) · [How it works](#how-it-works) · [BED format](#bed-format) · [Output files](#output-files) · [Development](#development)
+**Contents:** [Quick start](#quick-start) · [Example pipeline](#example-pipeline-from-fastq-to-result) · [Known limitations](#known-limitations) · [Input requirements](#input-requirements) · [Other ways to install](#other-ways-to-install) · [Command-line reference](#command-line-reference) · [How it works](#how-it-works) · [BED format](#bed-format) · [Output files](#output-files) · [Development](#development)
 
 ## Quick start
 
@@ -92,11 +99,11 @@ skipseek --bam "$sample.dedup.bam" --out "$sample"
 - **Mark duplicates, don't remove them.** SkipSeek counts reads with and without duplicates, and makes its calls without them. Picard `MarkDuplicates` and `samtools markdup` work too.
 - This is a starting point. Adjust the trimming to your library preparation, and check the pipeline on samples with known results.
 
-## Known limits
+## Known limitations
 
-- EGFRvIII has so far been tested on a control sample, not on real biological samples.
-- The CTNNB1 exon 1 → 4 form (loss of exons 2 and 3 together) has so far been tested on simulated NGS data only, not on a tumor sample known to carry it.
-- AR exon skipping is not included yet.
+- EGFRvIII has so far been tested on a well characterized commercially available reference material only.
+- The *CTNNB1* exon 1 → 4 form (loss of exons 2 and 3 together) has so far been tested on simulated NGS data only, not on a tumor sample known to carry it.
+- *AR* exon skipping is not included yet.
 - The built-in regions are for GRCh38 only. For GRCh37, supply your own [BED file](#bed-format).
 
 ## Input requirements
