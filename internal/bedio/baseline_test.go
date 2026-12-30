@@ -6,6 +6,10 @@ import (
 	"github.com/roysomak4/SkipSeek/internal/genome"
 )
 
+// ctnnb1Exon1End is the last base of CTNNB1 exon 1 (1-based), the donor of
+// the baseline's exon 1 -> 4 row.
+const ctnnb1Exon1End = 41199670
+
 func TestHasBaseline(t *testing.T) {
 	if !HasBaseline(genome.GRCh38) {
 		t.Error("HasBaseline(GRCh38) = false, want true")
@@ -30,11 +34,15 @@ func TestBaselineGRCh38(t *testing.T) {
 		"EGFRvIII":        {"chr7", 55019365, 55155829, "EGFR"},
 		"MET_ex14":        {"chr7", 116771654, 116774880, "MET"},
 	}
-	if len(regions) != len(want) {
-		t.Fatalf("got %d regions, want %d", len(regions), len(want))
+	// CTNNB1 has a second row, checked by TestBaselineCTNNB1Exon1To4.
+	if len(regions) != len(want)+1 {
+		t.Fatalf("got %d regions, want %d", len(regions), len(want)+1)
 	}
 
 	for _, r := range regions {
+		if r.Start == ctnnb1Exon1End {
+			continue
+		}
 		w, ok := want[r.Biomarker]
 		if !ok {
 			t.Errorf("unexpected biomarker %q in baseline", r.Biomarker)
@@ -82,6 +90,9 @@ func TestBaselineGRCh38(t *testing.T) {
 	}
 
 	for _, r := range regions {
+		if r.Start == ctnnb1Exon1End {
+			continue
+		}
 		wantWindows := r.Biomarker == "CTNNB1_ex3_skip"
 		if (r.IntronStarts != nil) != wantWindows || (r.IntronEnds != nil) != wantWindows {
 			t.Errorf("%s windows = %v/%v, want windows only for CTNNB1", r.Biomarker, r.IntronStarts, r.IntronEnds)
@@ -105,7 +116,7 @@ func TestBaselineCTNNB1Junctions(t *testing.T) {
 	}
 	var ctnnb1 Region
 	for _, r := range regions {
-		if r.Biomarker == "CTNNB1_ex3_skip" {
+		if r.Biomarker == "CTNNB1_ex3_skip" && r.Start != ctnnb1Exon1End {
 			ctnnb1 = r
 		}
 	}
@@ -137,6 +148,48 @@ func TestBaselineCTNNB1Junctions(t *testing.T) {
 	for _, tt := range tests {
 		// 1-based donor d -> intron start d; acceptor a -> intron end a-1.
 		if got := ctnnb1.Supports(tt.donor, tt.acceptor-1, 0); got != tt.want {
+			t.Errorf("%s (%d>%d): Supports = %v, want %v", tt.name, tt.donor, tt.acceptor, got, tt.want)
+		}
+	}
+}
+
+// TestBaselineCTNNB1Exon1To4 checks the row for the loss of exons 2 and 3
+// together. It must share the main row's name, threshold and call basis, so
+// that both are reported as one biomarker, and match only its own junction.
+func TestBaselineCTNNB1Exon1To4(t *testing.T) {
+	regions, err := Baseline(genome.GRCh38)
+	if err != nil {
+		t.Fatalf("Baseline(GRCh38) error = %v", err)
+	}
+	var rows []Region
+	for _, r := range regions {
+		if r.Start == ctnnb1Exon1End {
+			rows = append(rows, r)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("got %d exon 1 -> 4 rows, want 1", len(rows))
+	}
+	r := rows[0]
+	if r.Chrom != "chr3" || r.End != 41224953 || r.Biomarker != "CTNNB1_ex3_skip" || r.Gene != "CTNNB1" ||
+		r.ThresholdOverride == nil || *r.ThresholdOverride != 5 || !r.CallByJunction ||
+		r.IntronStarts != nil || r.IntronEnds != nil || r.HasReadFilter() {
+		t.Errorf("exon 1 -> 4 row = %+v", r)
+	}
+
+	tests := []struct {
+		name            string
+		donor, acceptor int
+		want            bool
+	}{
+		{"exon 1 -> exon 4", 41199670, 41224954, true},
+		{"shifted by the tolerance", 41199675, 41224959, true},
+		{"normal exon 1 -> exon 2", 41199670, 41224021, false},
+		{"exon 1 -> exon 3, keeps the degron", 41199670, 41224526, false},
+		{"exon 2 -> exon 4, the main row's junction", 41224081, 41224954, false},
+	}
+	for _, tt := range tests {
+		if got := r.Supports(tt.donor, tt.acceptor-1, 5); got != tt.want {
 			t.Errorf("%s (%d>%d): Supports = %v, want %v", tt.name, tt.donor, tt.acceptor, got, tt.want)
 		}
 	}
