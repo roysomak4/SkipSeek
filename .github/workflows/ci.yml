@@ -11,7 +11,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # After a merge into test, the jobs below are skipped if the pull request
+  # already passed on exactly the same files. The merge is a new commit, and
+  # main requires ci-ok on that commit, so the workflow itself must still run.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      same: ${{ steps.compare.outputs.same }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: same files as the tested pull request?
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          answer=$(scripts/already_tested.sh) || answer="no: the check itself failed"
+          echo "Already tested in the pull request: $answer" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$answer" = yes ]; then echo "same=true" >> "$GITHUB_OUTPUT"; fi
+
   lint:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -30,6 +58,8 @@ jobs:
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest # Linux amd64; macOS is tested locally with "make check"
     timeout-minutes: 15
     steps:
@@ -49,6 +79,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   vulnerabilities:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -61,6 +93,8 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   build:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.same != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -77,16 +111,18 @@ jobs:
           echo "$got"
           [[ $got == "skipseek $(cat internal/version/VERSION)-dev+"* ]]
 
-  # The one check the branch rules require: green only if all of the above are.
+  # The one check the branch rules require: green only if all of the above are,
+  # or if they were skipped because the pull request passed on the same files.
   ci-ok:
     if: always()
-    needs: [lint, test, vulnerabilities, build]
+    needs: [tested, lint, test, vulnerabilities, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: every job succeeded
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.vulnerabilities.result }} ${{ needs.build.result }}
+          WANT: ${{ needs.tested.outputs.same == 'true' && 'skipped' || 'success' }}
         run: |
-          echo "$RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          echo "got: $RESULTS; want: $WANT"
+          for r in $RESULTS; do [ "$r" = "$WANT" ] || exit 1; done

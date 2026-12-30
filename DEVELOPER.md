@@ -104,7 +104,9 @@ gh pr close 12 --comment "Why"               # close without merging; gh pr reop
 
 ### CI (`.github/workflows/ci.yml`)
 
-Runs on every pull request into `test` and every push to `test`.
+Runs on every pull request into `test`, and again after the merge. The merge makes a new commit, and `main` only accepts a commit that has its own green `ci-ok`.
+
+The second run does not repeat the tests if they would tell nothing new. The `tested` job asks whether the pull request passed on exactly the same files (`scripts/already_tested.sh`). If so, the other jobs are skipped and `ci-ok` turns green within a minute. If `test` had moved on since the branch was made, the merged files are a new combination, so everything runs.
 
 | Job | What must hold | If it fails |
 |---|---|---|
@@ -112,11 +114,15 @@ Runs on every pull request into `test` and every push to `test`.
 | `test` | All tests pass on Linux amd64, with the race detector | `make test` |
 | `vulnerabilities` | No known vulnerability in the code, its dependencies or Go itself | Update the dependency, or the `toolchain` line in `go.mod`. This can start failing without a code change, when a new vulnerability is published |
 | `build` | All four binaries build, and the binary reports the number in `VERSION` | `make dist` |
-| `ci-ok` | All of the above passed. This is the check the branch rules require | Fix the job that failed |
+| `ci-ok` | All of the above passed, or were skipped after a merge because the pull request passed on the same files. This is the check the branch rules require | Fix the job that failed |
 
 ### Release ready (`.github/workflows/release-ready.yml`)
 
 Runs only on pushes to `test`, and is required for `main`. It fails when the app changed since the last release but the version did not go up. **Red here does not mean `test` is broken**; it means a version bump is needed before the next release. To see the reason locally, run `scripts/check_release_ready.sh`.
+
+### Coverage badge
+
+After each `make promote`, the `coverage-badge` job in `release.yml` measures test coverage and stores the number on the `badges` branch, where the README's badge reads it. That branch holds nothing else and is overwritten each time; do not merge or delete it.
 
 ## Versions
 
