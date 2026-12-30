@@ -14,6 +14,11 @@
 # (call_by junction): a real deletion yields one dominant junction, while background splicing noise is spread
 # over many weak ones.
 chr3	41224081	41224953	CTNNB1_ex3_skip	CTNNB1	5	41224021-41225572	41224021-41225572	41224609-41224647	41224526-41224753	junction
+# CTNNB1 exon 1 -> 4: loss of exons 2 and 3 together, caused by DNA deletions from intron 1 into exon 3 or intron 3
+# (adrenocortical carcinoma, doi 10.1038/s41598-018-26799-2). A separate row at this one junction, so that the
+# windows above stay as they are: widening them to exon 1 would let in spurious long introns. Rows with the same
+# name are reported as one biomarker, still called on its strongest single junction.
+chr3	41199670	41224953	CTNNB1_ex3_skip	CTNNB1	5	.	.	.	.	junction
 # EGFRvIII: exon 1 -> exon 8. The inclusion junction exon 1 -> 2 measures normally spliced EGFR, so the skip is
 # also reported as a percentage and a negative with good EGFR expression can be told from one with little.
 chr7	55019365	55155829	EGFRvIII	EGFR	5	.	.	.	.	.	inclusion=55019365>55142286
